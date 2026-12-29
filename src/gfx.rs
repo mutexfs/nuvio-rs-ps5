@@ -12,7 +12,7 @@ use crate::font::{
     draw_text_shadow_weight, draw_text_weight, line_height_px, text_width_px, WEIGHT_BOLD,
     WEIGHT_MEDIUM, WEIGHT_REGULAR, WEIGHT_SEMIBOLD,
 };
-use crate::image::{ImageStore, Texture};
+use crate::image::{cover, Crop, ImageStore, Texture};
 use crate::models::{MediaType, MetaItem};
 use crate::panel::{Panel, Tab};
 use crate::streams::StreamEntry;
@@ -1437,113 +1437,55 @@ fn icon_art(fb: &mut [u32], images: &ImageStore, key: &str, x: usize, y: usize, 
     }
 }
 
-/// ContentScale.Crop with alignment TopEnd (Nuvio hero/backdrop cards).
-fn blit_cover_align(
-    fb: &mut [u32],
-    tex: &Texture,
-    x: usize,
-    y: usize,
-    w: usize,
-    h: usize,
-    r_in: usize,
-    dim_pct: u8,
-    top_end: bool,
-) {
-    let (x, y, w, h) = zr(x, y, w, h);
-    let r_in = zp(r_in);
-    if fb.len() < WIDTH * HEIGHT || tex.w == 0 || tex.h == 0 || w == 0 || h == 0 {
+/// Puts a picture that already has the right size on the screen, with round corners.
+fn paste(fb: &mut [u32], px: &[u32], solid: bool, x: usize, y: usize, w: usize, h: usize, r: usize) {
+    if fb.len() < WIDTH * HEIGHT || px.len() < w * h || x >= WIDTH {
         return;
     }
-    let r = r_in.min(w / 2).min(h / 2);
-    let fw = w as f32;
-    let fh = h as f32;
-    let tw = tex.w as f32;
-    let th = tex.h as f32;
-    let dst_aspect = fw / fh;
-    let tex_aspect = tw / th;
-    let (crop_w, crop_h, off_x, off_y) = if tex_aspect > dst_aspect {
-        let cw = th * dst_aspect;
-        let ox = if top_end { tw - cw } else { (tw - cw) * 0.5 };
-        (cw, th, ox, 0.0)
-    } else {
-        let ch = tw / dst_aspect;
-        let oy = if top_end { 0.0 } else { (th - ch) * 0.5 };
-        (tw, ch, 0.0, oy)
-    };
-    let y0 = y.min(HEIGHT);
-    let x1 = x.saturating_add(w).min(WIDTH);
-    let y1 = y.saturating_add(h).min(HEIGHT);
-    let dim = (dim_pct as u32).min(100);
-    for row in y0..y1 {
-        let dy = row.saturating_sub(y);
+    let r = r.min(w / 2).min(h / 2);
+    for dy in 0..h.min(HEIGHT.saturating_sub(y)) {
         let ins = row_inset(dy, h, r);
-        let l = x.saturating_add(ins).min(x1);
-        let rr = x.saturating_add(w).saturating_sub(ins).max(l).min(x1);
-        let mut v = ((dy as f32 + 0.5) / fh) * crop_h + off_y;
-        let vmax = th - 0.001;
-        if v < 0.0 { v = 0.0; } else if v > vmax { v = vmax; }
-        let sy0 = v as u32;
-        let sy1 = (sy0 + 1).min(tex.h - 1);
-        let fy = v - sy0 as f32;
-        let base = row * WIDTH;
-        for col in l..rr {
-            let mut u = (((col - x) as f32 + 0.5) / fw) * crop_w + off_x;
-            let umax = tw - 0.001;
-            if u < 0.0 { u = 0.0; } else if u > umax { u = umax; }
-            let sx0 = u as u32;
-            let sx1 = (sx0 + 1).min(tex.w - 1);
-            let fx = u - sx0 as f32;
-            let r0 = (sy0 as usize) * (tex.w as usize);
-            let r1 = (sy1 as usize) * (tex.w as usize);
-            let p00 = tex.pixels[r0 + sx0 as usize];
-            let p10 = tex.pixels[r0 + sx1 as usize];
-            let p01 = tex.pixels[r1 + sx0 as usize];
-            let p11 = tex.pixels[r1 + sx1 as usize];
-            let w00 = (1.0 - fx) * (1.0 - fy);
-            let w10 = fx * (1.0 - fy);
-            let w01 = (1.0 - fx) * fy;
-            let w11 = fx * fy;
-            let mut cr = ((p00 >> 16) & 0xFF) as f32 * w00
-                + ((p10 >> 16) & 0xFF) as f32 * w10
-                + ((p01 >> 16) & 0xFF) as f32 * w01
-                + ((p11 >> 16) & 0xFF) as f32 * w11;
-            let mut cg = ((p00 >> 8) & 0xFF) as f32 * w00
-                + ((p10 >> 8) & 0xFF) as f32 * w10
-                + ((p01 >> 8) & 0xFF) as f32 * w01
-                + ((p11 >> 8) & 0xFF) as f32 * w11;
-            let mut cb = (p00 & 0xFF) as f32 * w00
-                + (p10 & 0xFF) as f32 * w10
-                + (p01 & 0xFF) as f32 * w01
-                + (p11 & 0xFF) as f32 * w11;
-            if dim > 0 {
-                let k = (100 - dim) as f32 / 100.0;
-                cr *= k;
-                cg *= k;
-                cb *= k;
-            }
-            let a = ((p00 >> 24) & 0xFF) as f32 * w00
-                + ((p10 >> 24) & 0xFF) as f32 * w10
-                + ((p01 >> 24) & 0xFF) as f32 * w01
-                + ((p11 >> 24) & 0xFF) as f32 * w11;
-            let pix = ((a as u32).min(255) << 24)
-                | ((cr as u32).min(255) << 16)
-                | ((cg as u32).min(255) << 8)
-                | (cb as u32).min(255);
-            let dst = &mut fb[base + col];
-            if a >= 250.0 {
-                *dst = 0xFF00_0000 | (pix & 0x00FF_FFFF);
-            } else if a > 0.0 {
-                straight_blend_px(dst, pix);
+        let to = (w - ins).min(WIDTH - x);
+        if to <= ins {
+            continue;
+        }
+        let from = &px[dy * w + ins..dy * w + to];
+        let at = (y + dy) * WIDTH + x;
+        let row = &mut fb[at + ins..at + to];
+        if solid {
+            row.copy_from_slice(from);
+        } else {
+            for (d, &c) in row.iter_mut().zip(from) {
+                straight_blend_px(d, c);
             }
         }
     }
 }
 
-fn hero_media_image(fb: &mut [u32], images: &mut ImageStore, url: &str, seed: &str, x: usize, y: usize, w: usize, h: usize, alpha_pct: u8) {
+/// A backdrop (ContentScale.Crop), made for this one time. Cards use `card_art`.
+fn blit_cover_align(fb: &mut [u32], tex: &Texture, x: usize, y: usize, w: usize, h: usize, top_end: bool) {
+    let (x, y, w, h) = zr(x, y, w, h);
+    let (px, solid) = cover(tex, w, h, if top_end { Crop::TopEnd } else { Crop::Center });
+    paste(fb, &px, solid, x, y, w, h, 0);
+}
+
+/// The picture of a card. False when it is not there (yet).
+fn card_art(fb: &mut [u32], images: &mut ImageStore, key: &str, x: usize, y: usize, w: usize, h: usize, r: usize) -> bool {
+    let (x, y, w, h) = zr(x, y, w, h);
+    match images.fit(key, w, h, Crop::Center) {
+        Some(f) => {
+            paste(fb, &f.px, f.solid, x, y, w, h, zp(r));
+            true
+        }
+        None => false,
+    }
+}
+
+fn hero_media_image(fb: &mut [u32], images: &mut ImageStore, url: &str, seed: &str, x: usize, y: usize, w: usize, h: usize) {
     if !url.is_empty() {
         images.ensure(url);
         if let Some(tex) = images.get(url) {
-            blit_cover_align(fb, tex, x, y, w, h, 0, alpha_pct, true);
+            blit_cover_align(fb, tex, x, y, w, h, true);
             return;
         }
     }
@@ -1710,9 +1652,7 @@ fn draw_continue_watching_card(
     let r = dp(12.0);
     let key = landscape_key(images, meta);
     images.ensure(&key);
-    if let Some(tex) = images.get(&key) {
-        blit_cover_align(fb, tex, x, y, w, h, r, 0, false);
-    } else {
+    if !card_art(fb, images, &key, x, y, w, h, r) {
         draw_fallback_art(fb, x, y, w, h, r, &meta.id, 0);
     }
     // Bottom gradient overlay: 45% -> 60% alpha .7 -> end alpha .95 of Background.
@@ -1796,9 +1736,7 @@ fn draw_poster_card(
     let r = dp(12.0);
     let key = poster_key(images, meta);
     images.ensure(&key);
-    if let Some(tex) = images.get(&key) {
-        blit_cover_align(fb, tex, x, y, w, h, r, 0, false);
-    } else {
+    if !card_art(fb, images, &key, x, y, w, h, r) {
         draw_fallback_art(fb, x, y, w, h, r, &meta.id, 0);
     }
     if focused {
@@ -1820,8 +1758,8 @@ fn draw_poster_card(
 }
 
 fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Palette) {
-    background_fill(fb, state, p);
     if state.metas.is_empty() || state.home_rows.is_empty() {
+        background_fill(fb, state, p);
         if !state.home_loading {
             let _ = root_header(fb, p, "Home", "Nothing to show yet. Check the connection, or turn on a catalog in Add-ons.");
         }
@@ -1835,32 +1773,44 @@ fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pale
     let hero_w = round_usize(lw() as f32 * 0.72); // 1382
     let hero_x = lw() - hero_w + dp(56.0); // 650
     let bg_url = if !hero.background.is_empty() { hero.background.as_str() } else { hero.poster.as_str() };
-    hero_media_image(fb, images, bg_url, &hero.id, hero_x, 0, hero_w, home_hero_h(), 0);
+    images.ensure(bg_url);
+    let there = images.is_cached(bg_url);
+    let key = format!("home|{}|{}|{:x}|{}|{}", if there { bg_url } else { hero.id.as_str() }, there, p.background, state.oled_true_black, zoom());
+    if images.scene_key == key && images.scene.len() == WIDTH * HEIGHT {
+        fb[..WIDTH * HEIGHT].copy_from_slice(&images.scene);
+        images.mark_used(bg_url);
+    } else {
+        background_fill(fb, state, p);
+        hero_media_image(fb, images, bg_url, &hero.id, hero_x, 0, hero_w, home_hero_h());
 
-    // ModernHeroGradientLayer (non-fullscreen): horizontal fade 0..45% of media width, then bottom strip 82%..100%.
-    let fade_w = round_usize((hero_w as f32) * 0.45);
-    let bg_rgb = p.background & 0x00FF_FFFF;
-    blend_stops_h(
-        fb,
-        hero_x,
-        0,
-        fade_w,
-        home_hero_h(),
-        bg_rgb,
-        &[(0.0, 255), (0.22, 219), (0.46, 143), (0.76, 41), (1.0, 0)],
-    );
-    let strip_y = round_usize((home_hero_h() as f32) * 0.82);
-    blend_stops_v(
-        fb,
-        hero_x,
-        strip_y,
-        hero_w,
-        home_hero_h() - strip_y,
-        bg_rgb,
-        &[(0.0, 0), (0.40, 64), (0.75, 166), (1.0, 255)],
-    );
-    // Below hero: root background.
-    fill_rect(fb, 0, home_hero_h(), lw(), lh() - home_hero_h(), p.background);
+        // ModernHeroGradientLayer (non-fullscreen): horizontal fade 0..45% of media width, then bottom strip 82%..100%.
+        let fade_w = round_usize((hero_w as f32) * 0.45);
+        let bg_rgb = p.background & 0x00FF_FFFF;
+        blend_stops_h(
+            fb,
+            hero_x,
+            0,
+            fade_w,
+            home_hero_h(),
+            bg_rgb,
+            &[(0.0, 255), (0.22, 219), (0.46, 143), (0.76, 41), (1.0, 0)],
+        );
+        let strip_y = round_usize((home_hero_h() as f32) * 0.82);
+        blend_stops_v(
+            fb,
+            hero_x,
+            strip_y,
+            hero_w,
+            home_hero_h() - strip_y,
+            bg_rgb,
+            &[(0.0, 0), (0.40, 64), (0.75, 166), (1.0, 255)],
+        );
+        // Below hero: root background.
+        fill_rect(fb, 0, home_hero_h(), lw(), lh() - home_hero_h(), p.background);
+        images.scene.clear();
+        images.scene.extend_from_slice(&fb[..WIDTH * HEIGHT]);
+        images.scene_key = key;
+    }
 
     // HeroTitleBlock: BottomStart padding start 52dp, bottom rowsViewport + 16dp, width 42%.
     let hx = ROOT_INSET + dp(52.0); // 212
@@ -2074,8 +2024,37 @@ fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pale
             break;
         }
     }
+    prepare_home(state, images);
 
     draw_sidebar(fb, state, images, p);
+}
+
+/// Asks for what the next presses will show: more of these rows, the rows below, and the
+/// backdrops and logos next to the focus.
+fn prepare_home(state: &AppState, images: &mut ImageStore) {
+    let at = (state.home_row, state.home_col, state.metas.len(), state.home_rows.len());
+    if images.ahead == at {
+        return;
+    }
+    images.ahead = at;
+    let (row, col) = (state.home_row, state.home_col);
+    let title = |r: usize, c: usize| state.home_rows.get(r).and_then(|x| x.indices.get(c)).and_then(|&i| state.metas.get(i));
+    // The last one asked for comes first.
+    for r in (row..(row + 4).min(state.home_rows.len())).rev() {
+        let wide = state.home_rows[r].key.contains("continue");
+        for c in (col.saturating_sub(6)..col + 8).rev() {
+            if let Some(m) = title(r, c) {
+                let key = if wide { landscape_key(images, m) } else { poster_key(images, m) };
+                images.prepare(&key);
+            }
+        }
+    }
+    for (r, c) in [(row.wrapping_sub(1), col), (row, col.wrapping_sub(1)), (row + 1, col), (row, col + 1)] {
+        if let Some(m) = title(r, c) {
+            images.prepare(if m.background.is_empty() { &m.poster } else { &m.background });
+            images.prepare(&m.logo);
+        }
+    }
 }
 
 fn background_fill(fb: &mut [u32], state: &AppState, p: &Palette) {
@@ -2681,7 +2660,7 @@ fn draw_streams(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
         if !bg_url.is_empty() {
             images.ensure(bg_url);
             if let Some(tex) = images.get(bg_url) {
-                blit_cover_align(fb, tex, 0, 0, lw(), lh(), 0, 0, true);
+                blit_cover_align(fb, tex, 0, 0, lw(), lh(), true);
             }
         }
         fill_rect_alpha(fb, 0, 0, lw(), lh(), p.background, 128);
@@ -2848,7 +2827,7 @@ fn draw_detail_hero(fb: &mut [u32], state: &AppState, images: &mut ImageStore, m
     let key = format!("{} {} {:x} {}", ready, state.detail_meta_idx, p.background, bg_url);
     // While the next picture loads, the old one stays.
     if jump || (fx.key != key && (ready || images.has_failed(bg_url) || bg_url.is_empty())) {
-        hero_media_image(fb, images, bg_url, &meta.id, 0, 0, lw(), lh(), 0);
+        hero_media_image(fb, images, bg_url, &meta.id, 0, 0, lw(), lh());
         let bg_rgb = p.background & 0x00FF_FFFF;
         blend_stops_h(fb, 0, 0, lw(), lh(), bg_rgb, &[(0.0, 235), (0.28, 200), (0.52, 90), (0.80, 12), (1.0, 0)]);
         blend_stops_v(fb, 0, lh() / 3, lw(), lh() - lh() / 3, bg_rgb, &[(0.0, 0), (0.45, 130), (0.78, 225), (1.0, 255)]);
@@ -3165,9 +3144,7 @@ fn draw_detail_below_hero(fb: &mut [u32], state: &AppState, images: &mut ImageSt
                 if !image_url.is_empty() {
                     let key = crate::image::card_key(image_url);
                     images.ensure(&key);
-                    if let Some(tex) = images.get(&key) {
-                        blit_cover_align(fb, tex, cx, if ey < 0 { 0 } else { ey as usize }, card_w, if ey < 0 { card_h - clip_top } else { card_h }, r, 0, false);
-                    }
+                    card_art(fb, images, &key, cx, ey.max(0) as usize, card_w, card_h - clip_top, r);
                 }
                 if focused {
                     stroke_rounded(fb, cx, ey.max(0) as usize, card_w, if ey < 0 { card_h - clip_top } else { card_h }, r, dp(2.0), p.focus_ring);
@@ -3260,11 +3237,9 @@ fn draw_detail_below_hero(fb: &mut [u32], state: &AppState, images: &mut ImageSt
             if !key.is_empty() {
                 images.ensure(&key);
             }
-            let photo = images.get(&key);
-            match photo {
-                // Faces are in the upper part of a portrait.
-                Some(tex) => blit_cover_align(fb, tex, cx, cast_y as usize, av, av, av / 2, 0, false),
-                None => fill_round_gradient(fb, cx, cast_y as usize, av, av, av / 2, c0, c1, true),
+            let photo = card_art(fb, images, &key, cx, cast_y as usize, av, av, av / 2);
+            if !photo {
+                fill_round_gradient(fb, cx, cast_y as usize, av, av, av / 2, c0, c1, true);
             }
             if focused {
                 stroke_circle(fb, cx + av / 2, cast_y as usize + av / 2, av / 2 + dp(2.0), dp(2.0), p.focus_ring);
@@ -3273,7 +3248,7 @@ fn draw_detail_below_hero(fb: &mut [u32], state: &AppState, images: &mut ImageSt
             let mut tmp = [0u8; 4];
             let s = initial.encode_utf8(&mut tmp);
             let tw = text_width_px(s, FS_TITLE_L, WEIGHT_BOLD);
-            if photo.is_none() {
+            if !photo {
                 text(fb, cx + (av.saturating_sub(tw)) / 2, cast_y as usize + (av.saturating_sub(LH_TITLE_L)) / 2, s, FS_TITLE_L, C_WHITE, WEIGHT_BOLD);
             }
             let name_fit = truncate_fit(person, FS_TITLE_S, WEIGHT_MEDIUM, av + dp(28.0));
@@ -4317,9 +4292,8 @@ fn draw_profiles(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &
             if !key.is_empty() {
                 images.ensure(&key);
             }
-            match images.get(&key) {
-                Some(tex) => blit_cover_align(fb, tex, ax - inner, ay - inner, inner * 2, inner * 2, inner, 0, false),
-                None => text_center(fb, ax, ay - line_box_px(px) / 2, &initial, px, C_WHITE, WEIGHT_BOLD),
+            if !card_art(fb, images, &key, ax - inner, ay - inner, inner * 2, inner * 2, inner) {
+                text_center(fb, ax, ay - line_box_px(px) / 2, &initial, px, C_WHITE, WEIGHT_BOLD);
             }
             if prof.locked {
                 let (lx, ly) = (ax + dp(42.0), ay + dp(44.0));
@@ -4486,7 +4460,7 @@ impl LoadingScreen {
                 *px = C_BLACK;
             }
             if let Some(tex) = images.get(&self.backdrop) {
-                blit_cover_align(fb, tex, 0, 0, lw(), lh(), 0, 0, true);
+                blit_cover_align(fb, tex, 0, 0, lw(), lh(), true);
                 self.has_backdrop = true;
             }
             blend_stops_v(fb, 0, 0, lw(), lh(), 0, &[(0.0, 0x4D), (0.35, 0x99), (0.7, 0xCC), (1.0, 0xE6)]);

@@ -1084,6 +1084,54 @@ fn test_live_sources() {
     }
     println!("PASS keyboard, addresses and Arabic");
 
+    // Pictures at screen size.
+    let tex = |w: u32, h: u32, f: &dyn Fn(u32, u32) -> u32| image::Texture { w, h, pixels: (0..w * h).map(|i| f(i % w, i / w)).collect() };
+    let same = tex(40, 30, &|x, y| 0xFF00_0000 | x << 16 | y << 8 | 7);
+    assert_eq!(image::cover(&same, 40, 30, image::Crop::Center), (same.pixels.clone(), true));
+    let (small, solid) = image::cover(&tex(100, 50, &|x, _| if x < 50 { 0xFFFF_0000 } else { 0xFF00_00FF }), 20, 20, image::Crop::Center);
+    assert!(solid && small[0] == 0xFFFF_0000 && small[19] == 0xFF00_00FF && small.len() == 400);
+    let (right, _) = image::cover(&tex(100, 50, &|x, _| if x < 50 { 0xFFFF_0000 } else { 0xFF00_00FF }), 20, 20, image::Crop::TopEnd);
+    assert!(right.iter().all(|&p| p == 0xFF00_00FF));
+    let (clear, solid) = image::cover(&tex(8, 8, &|_, _| 0x8011_2233), 33, 9, image::Crop::Center);
+    assert!(!solid && clear.iter().all(|&p| p == 0x8011_2233));
+    for (w, h) in [(1, 1), (0, 5), (5, 0), (1920, 1)] {
+        assert_eq!(image::cover(&tex(1, 1, &|_, _| 0xFF01_0203), w, h, image::Crop::Center).0.len(), w * h);
+    }
+    let mut store = image::ImageStore::new();
+    for i in 0..60 {
+        store.insert(&format!("card{}", i), tex(427, 640, &|_, _| 0xFF00_0000 | i));
+        store.insert(&format!("big{}", i), tex(1920, 1080, &|_, _| 0xFF00_0000));
+        assert!(store.is_cached("card0"), "backdrops must not push posters out");
+    }
+    assert!(!store.is_cached("big49") && store.is_cached("big50"));
+    assert_eq!(store.fit("card1", 230, 343, image::Crop::Center).unwrap().px[0], 0xFF00_0001);
+    store.insert("card1", tex(2, 2, &|_, _| 0xFF00_00EE));
+    assert_eq!(store.fit("card1", 230, 343, image::Crop::Center).unwrap().px[0], 0xFF00_00EE);
+    assert!(store.fit("not there", 10, 10, image::Crop::Center).is_none());
+    // Saved pictures: the oldest go first, and nothing that is not ours.
+    extern "C" {
+        fn nuvio_img_cache_trim(dir: *const std::ffi::c_char, max: i64, low: i64);
+    }
+    let dir = std::env::temp_dir().join("nuvio-pictures");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..10u64 {
+        let p = dir.join(format!("{:016x}.img", 99 - i));
+        std::fs::write(&p, vec![0u8; 1000]).unwrap();
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + i)).unwrap();
+    }
+    std::fs::write(dir.join("0123456789abcdef.new"), b"half").unwrap();
+    std::fs::write(dir.join("somebody-elses.file"), vec![0u8; 9000]).unwrap();
+    let c = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+    let left = || std::fs::read_dir(&dir).unwrap().count();
+    unsafe { nuvio_img_cache_trim(c.as_ptr(), 10_000, 4_000) };
+    assert_eq!(left(), 11);
+    unsafe { nuvio_img_cache_trim(c.as_ptr(), 9_999, 4_000) };
+    assert_eq!(left(), 5);
+    assert!(dir.join("somebody-elses.file").exists() && dir.join(format!("{:016x}.img", 90)).exists() && !dir.join(format!("{:016x}.img", 99)).exists());
+    unsafe { nuvio_img_cache_trim(c"/not/there".as_ptr(), 0, 0) };
+    println!("PASS pictures");
+
     // The update notice.
     assert!(include_str!("../../src/main.rs").contains(&format!("v{} booted", app::VERSION)));
     let v = app::version_of(app::VERSION).unwrap();

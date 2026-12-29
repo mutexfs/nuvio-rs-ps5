@@ -15,7 +15,9 @@ extern "C" {
     ) -> c_int;
     fn nuvio_image_free(p: *mut c_void);
     fn nuvio_img_enqueue(url: *const u8) -> c_int;
+    fn nuvio_img_enqueue_later(url: *const u8) -> c_int;
     fn nuvio_img_now_ms() -> i64;
+    fn nuvio_img_stats(out: *mut i32);
     fn nuvio_img_take(
         url: *const u8,
         out_w: *mut c_int,
@@ -36,6 +38,93 @@ impl Texture {
     pub fn byte_len(&self) -> usize {
         self.pixels.len() * 4
     }
+}
+
+/// Which part of a picture shows when its shape is not that of the box.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Crop {
+    Center,
+    /// The upper right part (backdrops).
+    TopEnd,
+}
+
+/// A picture at the size it has on the screen, so drawing it is a copy.
+pub struct Fit {
+    url: String,
+    crop: Crop,
+    pub w: usize,
+    pub h: usize,
+    /// Nothing shines through.
+    pub solid: bool,
+    pub px: Vec<u32>,
+    stamp: u64,
+}
+
+const BIG_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BIG: usize = 10;
+
+/// Room for the pictures at screen size: a few screens full.
+const FIT_BYTES: usize = 48 * 1024 * 1024;
+
+/// `t` from 0 (all `a`) to 256 (all `b`), for all four channels.
+#[inline(always)]
+fn mix4(a: u32, b: u32, t: u32) -> u32 {
+    let u = 256 - t;
+    let rb = ((a & 0x00FF_00FF) * u + (b & 0x00FF_00FF) * t + 0x0080_0080) >> 8;
+    let ag = ((a >> 8) & 0x00FF_00FF) * u + ((b >> 8) & 0x00FF_00FF) * t + 0x0080_0080;
+    (rb & 0x00FF_00FF) | (ag & 0xFF00_FF00)
+}
+
+/// Fills a box of `w` x `h` with the picture. Also says whether all of it is solid.
+pub fn cover(tex: &Texture, w: usize, h: usize, crop: Crop) -> (Vec<u32>, bool) {
+    let (sw, sh) = (tex.w as usize, tex.h as usize);
+    let mut out = Vec::with_capacity(w * h);
+    if w == 0 || h == 0 || sw == 0 || sh == 0 || tex.pixels.len() < sw * sh {
+        out.resize(w * h, 0);
+        return (out, false);
+    }
+    let (tw, th) = (sw as f32, sh as f32);
+    let shape = w as f32 / h as f32;
+    let (cw, ch) = if tw / th > shape { (th * shape, th) } else { (tw, tw / shape) };
+    let (ox, oy) = match crop {
+        Crop::Center => ((tw - cw) * 0.5, (th - ch) * 0.5),
+        Crop::TopEnd => (tw - cw, 0.0),
+    };
+    // For every place: the source pixel, the one after it, and how much of that one.
+    let place = |i: usize, n: usize, from: f32, len: f32, max: usize| {
+        let at = ((i as f32 + 0.5) / n as f32 * len + from - 0.5).clamp(0.0, (max - 1) as f32);
+        let a = at as usize;
+        (a, (a + 1).min(max - 1), ((at - a as f32) * 256.0) as u32)
+    };
+    let cols: Vec<(usize, usize, u32)> = (0..w).map(|i| place(i, w, ox, cw, sw)).collect();
+    let line = |y: usize, to: &mut Vec<u32>| {
+        let row = &tex.pixels[y * sw..(y + 1) * sw];
+        to.clear();
+        to.extend(cols.iter().map(|&(a, b, t)| mix4(row[a], row[b], t)));
+    };
+    // Two source rows at the new width; the next row often needs them again.
+    let (mut up, mut low) = (Vec::with_capacity(w), Vec::with_capacity(w));
+    let (mut up_y, mut low_y) = (usize::MAX, usize::MAX);
+    let mut all = 0xFFu32;
+    for i in 0..h {
+        let (a, b, t) = place(i, h, oy, ch, sh);
+        if up_y != a {
+            if low_y == a {
+                core::mem::swap(&mut up, &mut low);
+                core::mem::swap(&mut up_y, &mut low_y);
+            } else {
+                line(a, &mut up);
+                up_y = a;
+            }
+        }
+        if low_y != b {
+            line(b, &mut low);
+            low_y = b;
+        }
+        out.extend(up.iter().zip(&low).map(|(&p, &q)| mix4(p, q, t)));
+        all = out[i * w..].iter().fold(all, |m, p| m.min(p >> 24));
+    }
+    (out, all >= 250)
 }
 
 struct CacheEntry {
@@ -106,6 +195,11 @@ pub struct ImageStore {
     pub scene: Vec<u32>,
     /// What moves on the details page.
     pub hero: crate::motion::Hero,
+    fits: Vec<Fit>,
+    /// Asked for ahead of time; behind everything that is on the screen.
+    later: Vec<String>,
+    /// What was asked for ahead last.
+    pub ahead: (usize, usize, usize, usize),
 }
 
 impl ImageStore {
@@ -123,6 +217,9 @@ impl ImageStore {
             scene_key: String::new(),
             scene: Vec::new(),
             hero: Default::default(),
+            fits: Vec::new(),
+            later: Vec::new(),
+            ahead: (usize::MAX, 0, 0, 0),
         }
     }
 
@@ -152,6 +249,41 @@ impl ImageStore {
         Some(&e.tex)
     }
 
+    /// The picture, filling a box of this many screen pixels. Made once, then kept.
+    pub fn fit(&mut self, url: &str, w: usize, h: usize, crop: Crop) -> Option<&Fit> {
+        let stamp = self.next_stamp();
+        let at = match self.fits.iter().position(|f| f.w == w && f.h == h && f.crop == crop && f.url == url) {
+            Some(i) => {
+                // The original counts as used too.
+                self.get(url);
+                i
+            }
+            None => {
+                let (px, solid) = cover(self.get(url)?, w, h, crop);
+                let mut total = px.len() * 4 + self.fits.iter().map(|f| f.px.len() * 4).sum::<usize>();
+                while total > FIT_BYTES && !self.fits.is_empty() {
+                    let old = (0..self.fits.len()).min_by_key(|&i| self.fits[i].stamp).unwrap_or(0);
+                    total -= self.fits.swap_remove(old).px.len() * 4;
+                }
+                self.fits.push(Fit { url: String::from(url), crop, w, h, solid, px, stamp });
+                self.fits.len() - 1
+            }
+        };
+        self.fits[at].stamp = stamp;
+        self.fits.get(at)
+    }
+
+    /// Asks for a picture that will probably be needed soon.
+    pub fn prepare(&mut self, url: &str) {
+        if url.is_empty() || self.is_cached(url) || self.pending.iter().any(|u| u == url) || self.failed.iter().any(|f| f.url == url) {
+            return;
+        }
+        if Self::with_cstr(url, |p| unsafe { nuvio_img_enqueue_later(p) }) == 1 {
+            self.pending.push(String::from(url));
+            self.later.push(String::from(url));
+        }
+    }
+
     fn next_stamp(&self) -> u64 {
         let s = self.stamp.get().wrapping_add(1);
         self.stamp.set(s);
@@ -171,6 +303,7 @@ impl ImageStore {
         if tex.pixels.len() != (tex.w as usize) * (tex.h as usize) || tex.w == 0 || tex.h == 0 {
             return;
         }
+        self.fits.retain(|f| f.url != url);
         let s = self.next_stamp();
         if let Some(e) = self.entries.iter_mut().find(|e| e.url == url) {
             e.tex = tex;
@@ -188,13 +321,16 @@ impl ImageStore {
     pub fn evict(&mut self) {
         loop {
             let total: usize = self.entries.iter().map(|e| e.tex.byte_len()).sum();
-            if self.entries.len() <= self.max_entries && total <= self.max_bytes {
+            // A backdrop takes the room of eight posters: only the last few stay.
+            let big = |e: &CacheEntry| e.tex.byte_len() > BIG_BYTES;
+            let crowded = self.entries.iter().filter(|e| big(e)).count() > MAX_BIG;
+            if self.entries.len() <= self.max_entries && total <= self.max_bytes && !crowded {
                 break;
             }
             let mut oldest = 0usize;
             let mut oldest_stamp = u64::MAX;
             for (i, e) in self.entries.iter().enumerate() {
-                if e.stamp.get() < oldest_stamp {
+                if e.stamp.get() < oldest_stamp && (!crowded || big(e)) {
                     oldest_stamp = e.stamp.get();
                     oldest = i;
                 }
@@ -208,7 +344,15 @@ impl ImageStore {
 
     /// Ask the C worker (or a test queue) for an image URL. Returns true if queued/known.
     pub fn ensure(&mut self, url: &str) {
-        if url.is_empty() || self.is_cached(url) || self.pending.iter().any(|u| u == url) {
+        if url.is_empty() || self.is_cached(url) {
+            return;
+        }
+        // On the screen now: no longer something for later.
+        if let Some(i) = self.later.iter().position(|u| u == url) {
+            self.later.swap_remove(i);
+            Self::with_cstr(url, |p| unsafe { nuvio_img_enqueue(p) });
+        }
+        if self.pending.iter().any(|u| u == url) {
             return;
         }
         if self.has_failed(url) {
@@ -248,6 +392,13 @@ impl ImageStore {
         }
     }
 
+    /// How the pictures came since the last call, for the log of a test.
+    pub fn stats(&self) -> String {
+        let mut n = [0i32; 6];
+        unsafe { nuvio_img_stats(n.as_mut_ptr()) };
+        alloc::format!("downloaded {} avg {} max {} ms, from the console {}, decoded avg {} max {} ms", n[0], n[1] / n[0].max(1), n[2], n[3], n[4] / (n[0] + n[3]).max(1), n[5])
+    }
+
     pub fn now_ms() -> i64 {
         unsafe { nuvio_img_now_ms() }
     }
@@ -270,6 +421,7 @@ impl ImageStore {
                 continue;
             }
             let url = self.pending.remove(i);
+            self.later.retain(|u| *u != url);
             if taken < 0 {
                 continue; // dropped from the queue; the next draw asks again
             }
@@ -329,6 +481,11 @@ impl ImageStore {
 
     pub fn memory_bytes(&self) -> usize {
         self.entries.iter().map(|e| e.tex.byte_len()).sum()
+    }
+
+    /// Pictures on the screen that are still on their way.
+    pub fn missing(&self) -> usize {
+        self.pending.len() - self.later.len()
     }
 
     pub fn pending_len(&self) -> usize {

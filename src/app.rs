@@ -538,10 +538,10 @@ pub const VERSION: &str = "0.14.9";
 pub const WHATS_NEW: (&str, &[&str]) = (
     "0.14.9",
     &[
+        "Faster menus, and posters are there sooner",
         "Subtitles and the player's text are bigger",
         "Menu size and Player size, in Settings, Appearance",
         "SDR only, for a TV without HDR, in Settings, Playback",
-        "The source list shows the full file name",
     ],
 );
 pub const SYNC_NOTICE: &str = "Changes now sync to your Nuvio account. Turn it off in Settings.";

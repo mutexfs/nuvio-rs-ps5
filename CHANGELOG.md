@@ -2,6 +2,10 @@
 
 ## 0.14.9
 
+- The menus are much faster: a page with posters is drawn in about 9 ms instead of 60. Every picture is brought to its
+  size once instead of every time.
+- Posters and backdrops are kept on the console (up to about 400 MB in /data/nuvio-rs/pictures, the oldest go first), so
+  they are there at once the next time. On Home, the next posters load before you get to them.
 - Menu size and Player size in Settings, Appearance: Normal, Large and Extra large. Text stays sharp. Signing in,
   profiles and the Usenet page keep their size.
 - The player's title, times and track names are as big as on Android TV. They were about half of that.

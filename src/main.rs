@@ -2796,6 +2796,27 @@ fn run_interactive_ui(
                     }
                     "out" => state.audio_output = arg.parse::<usize>().unwrap_or(0).min(app::AUDIO_OUTPUTS.len() - 1),
                     "home" => state.go_home(),
+                    // The same screen twenty times: how long drawing it and handing it over take.
+                    "bench" => {
+                        let (mut draw, mut show) = (0, 0);
+                        for _ in 0..20 {
+                            let t0 = nuvio_now_ms();
+                            gfx::render_app(&mut linear_fb, state, &mut images);
+                            let t1 = nuvio_now_ms();
+                            present(&linear_fb);
+                            draw += t1 - t0;
+                            show += nuvio_now_ms() - t1;
+                        }
+                        log_bytes(fd, format!("[robot] bench {}: 20 screens, drawing {} ms, showing {} ms", arg, draw, show).as_bytes());
+                    }
+                    // Waits until every picture that was asked for is there.
+                    "tiles" => {
+                        let ms = robot::waited(nuvio_now_ms());
+                        waiting = (images.missing() > 0 || ms < 50) && ms < 30_000;
+                        if !waiting {
+                            log_bytes(fd, format!("[robot] tiles {}: {} ms, {} pictures in memory, {} missing | {}", arg, ms, images.len(), images.missing(), images.stats()).as_bytes());
+                        }
+                    }
                     "shot" => {
                         SHOT = format!("shot-{}", arg);
                         gfx::render_app(&mut linear_fb, state, &mut images);
