@@ -138,13 +138,22 @@ time.sleep(2)
 B = "http://127.0.0.1:8788"
 
 
+LIST, LISTS = b"", 0
+
+
 class Index(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
     def do_GET(self):
+        global LISTS
+        if self.path.endswith(".nzb"):
+            LISTS += 1
+            b = LIST
+            self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+            return
         time.sleep(1)
         who = self.path.split("/")[1]
-        b = ("<rss><channel>" + "".join('<item><title>%s %d</title><link>http://127.0.0.1:1120/x</link><enclosure url="http://127.0.0.1:1120/%s%d" length="5000000000" type="application/x-nzb"/></item>' % (who, i, who, i) for i in range(3)) + "</channel></rss>").encode()
+        b = ("<rss><channel>" + "".join('<item><title>%s %d</title><link>http://127.0.0.1:1120/%s%d.nzb</link><enclosure url="http://127.0.0.1:1120/%s%d.nzb" length="5000000000" type="application/x-nzb"/></item>' % (who, i, who, i, who, i) for i in range(3)) + "</channel></rss>").encode()
         self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
 
 
@@ -204,6 +213,16 @@ check("RAR5 with an absurd data size", play([("film.part01.rar", loop)], loop), 
 check("RAR5 with an absurd name length", play([("film.part01.rar", name)], name), "PLAYS")
 # What the list of pieces says: repeated ones do no harm, a gap is told before anything plays.
 one = [("film.mkv", film), ("a.nfo", b"x" * 500)]
+LIST = post(one)
+def from_index(n):
+    j = json.load(urllib.request.urlopen(B + "/stream/movie/tt1234567.json", timeout=20))["streams"]
+    return "PLAYS" if urllib.request.urlopen(j[n]["url"], timeout=60).read() == film else "WRONG BYTES"
+check("a source of an indexer", from_index(0), "PLAYS")
+check("the same after a new search", from_index(0), "PLAYS")
+check("  its list was downloaded once", str(LISTS), "1")
+for i in range(40): open("/data/usenet/nzb/%016x.nzb" % i, "wb").write(b"x"); os.utime("/data/usenet/nzb/%016x.nzb" % i, (1000 + i, 1000 + i))
+check("another one", from_index(1), "PLAYS")
+check("  at most 30 lists are kept, the last ones", str((len(os.listdir("/data/usenet/nzb")), LISTS, from_index(0), LISTS)), "(30, 2, 'PLAYS', 2)")
 only = lambda name, change: lambda n, l: change(l) if n == name else l
 check("pieces listed twice and out of order", play(one, film, None, only("film.mkv", lambda l: l[40:] + l[:50] + l[7:9])), "PLAYS")
 check("the same, jumping", play(one, film, (1200000, 1300000), only("film.mkv", lambda l: l[:3] + l)), "PLAYS")

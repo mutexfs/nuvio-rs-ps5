@@ -27,6 +27,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <ctype.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,7 +48,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define UN_VERSION      "0.8.0"
+#define UN_VERSION      "0.8.1"
 #define UN_PORT         8788
 #define UN_CONF_PATH    "/data/usenet/config.json"
 #define UN_LOG_PATH     "/data/usenet/usenet.log"
@@ -58,6 +59,9 @@
 #define UN_MAX_NZBS     8
 #define UN_MAX_CONNS    16
 #define UN_KEEP_CONNS   4                     /* stay logged in while the app is open */
+#define UN_TAIL         3                     /* pieces at the end with the list of places */
+#define UN_LISTS        30                    /* NZB files kept in UN_LIST_DIR */
+#define UN_LIST_DIR     "/data/usenet/nzb"
 #define UN_AHEAD_BYTES  (64u * 1024u * 1024u) /* asked for in front of the reader, at most */
 #define UN_MAX_INDEXERS 4
 #define UN_MAX_RESULTS  256
@@ -547,6 +551,7 @@ typedef struct {
     uint64_t reader;    /* the newest request goes first, and in it the first piece */
     uint64_t order;
     uint64_t want;      /* room it probably needs */
+    uint64_t t_queued, t_taken, t_first; /* for the log */
     char msgid[256];
     char nzb_id[32];
     size_t seg_idx;
@@ -634,6 +639,7 @@ static void pool_reset_all(void) {
 }
 
 static int pool_open_slot(PoolSlot *s, const UsenetConfig *cfg, int *out_banner, int *out_auth) {
+    uint64_t t0 = now_ms();
     pool_close_slot(s);
     if (unconn_connect(&s->uc, cfg) != 0) return -11;
     s->io.ctx = &s->uc;
@@ -652,6 +658,7 @@ static int pool_open_slot(PoolSlot *s, const UsenetConfig *cfg, int *out_banner,
 
     s->alive = 1;
     s->used_ms = now_ms();
+    un_log("logged in after %llu ms", (unsigned long long)(s->used_ms - t0));
     return 0;
 }
 
@@ -742,6 +749,8 @@ static void slot_queue(SegSlot *s, uint64_t reader) {
     s->len = 0;
     s->reader = reader;
     s->order = ++g_order;
+    s->t_queued = now_ms();
+    s->t_taken = s->t_first = 0;
     pthread_cond_signal(&g_job_cv);
 }
 
@@ -759,6 +768,7 @@ static int job_take(int calm_only) {
     /* Behind another piece is no place for one that somebody waits for. */
     if (best < 0 || (calm_only && g_cache[best].waiting > 0)) return -1;
     g_cache[best].state = SEG_LOADING;
+    g_cache[best].t_taken = now_ms();
     return best;
 }
 
@@ -781,6 +791,7 @@ static void job_progress(void *ctx, size_t have, const YencState *y) {
     SegSlot *s = &g_cache[l->cur];
     pthread_mutex_lock(&g_cache_mu);
     s->len = have;
+    if (!s->t_first) s->t_first = now_ms();
     slot_facts(s, y);
     /* Halfway, the next one is asked for, so the line is never quiet. Not sooner: after a jump
      * it would only be in the way. */
@@ -1074,6 +1085,19 @@ static int seg_read(int cfd, const char *nzb_id, size_t key, const NzbSegment *s
     }
     pthread_mutex_unlock(&g_cache_mu);
     return rc;
+}
+
+/* What the start of a stream waited for. */
+static void stream_log(const char *nzb_id, size_t key, int64_t from, uint64_t ms) {
+    unsigned conn = 0, answer = 0, busy = 0;
+    pthread_mutex_lock(&g_cache_mu);
+    int i = slot_find(nzb_id, key);
+    if (i >= 0 && g_cache[i].t_taken >= g_cache[i].t_queued) conn = (unsigned)(g_cache[i].t_taken - g_cache[i].t_queued);
+    if (i >= 0 && g_cache[i].t_first >= g_cache[i].t_taken) answer = (unsigned)(g_cache[i].t_first - g_cache[i].t_taken);
+    for (int k = 0; k < UN_CACHE_SLOTS; k++) busy += g_cache[k].state == SEG_LOADING;
+    pthread_mutex_unlock(&g_cache_mu);
+    un_log("stream from %lld: first bytes after %llu ms (its piece: %u ms for a connection, %u ms for the answer; %u arriving)",
+           (long long)from, (unsigned long long)ms, conn, answer, busy);
 }
 
 static int get_seg_copy(const char *nzb_id, size_t key, const char *msgid, uint64_t hint,
@@ -1755,7 +1779,9 @@ static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb
             /* One file: its first pieces come side by side. Not sooner: the numbers of a set are not known before. */
             pthread_mutex_lock(&g_cache_mu);
             uint64_t early = ++g_reader;
-            for (size_t k = 0; cnt == 0 && k < 4 && k < vf->segment_count; k++)
+            for (size_t k = 0; cnt == 0 && k < 3 && k < vf->segment_count; k++)
+                (void)seg_queue(id_copy, k, &vf->segments[k], early);
+            for (size_t k = vf->segment_count > UN_TAIL ? vf->segment_count - UN_TAIL : 0; cnt == 0 && k < vf->segment_count; k++)
                 (void)seg_queue(id_copy, k, &vf->segments[k], early);
             pthread_mutex_unlock(&g_cache_mu);
         }
@@ -1930,15 +1956,15 @@ static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb
         size_t si = (size_t)(raw_pos / seg_sz);
         size_t soff = (size_t)(raw_pos % seg_sz);
         if (si >= file->segment_count) break;
-        schedule_seg_prefetch(id_copy, vols, nvols, vi, si, reader, run);
         if (run == 0 && r_start == 0) {
             /* The player looks at the end next: there is the list of places to jump to. */
             const NzbFile *lf = vols[nvols - 1].file;
             pthread_mutex_lock(&g_cache_mu);
-            for (size_t k = lf->segment_count > 2 ? lf->segment_count - 2 : 0; k < lf->segment_count; k++)
+            for (size_t k = lf->segment_count > UN_TAIL ? lf->segment_count - UN_TAIL : 0; k < lf->segment_count; k++)
                 (void)seg_queue(id_copy, VOL_SEG(nvols - 1, k), &lf->segments[k], reader);
             pthread_mutex_unlock(&g_cache_mu);
         }
+        schedule_seg_prefetch(id_copy, vols, nvols, vi, si, reader, run);
         /* The piece goes out while it arrives, up to `lim`: the end of the part or of the request. */
         uint64_t left = vols[vi].len - in_vol;
         if (left > (uint64_t)(r_end - pos + 1)) left = (uint64_t)(r_end - pos + 1);
@@ -1951,7 +1977,7 @@ static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb
             if (rc != 0 || n == 0) continue;
             if (n > lim - at) n = (size_t)(lim - at);
             if (run == 0 && at == soff)
-                un_log("stream from %lld: first bytes after %llu ms", (long long)r_start, (unsigned long long)(now_ms() - t0));
+                stream_log(id_copy, VOL_SEG(vi, si), r_start, now_ms() - t0);
             sent = send_all_fd(cfd, wb.data, n) == 0;
             at += n;
         }
@@ -1982,6 +2008,8 @@ static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb
     }
 
     reader_end(reader);
+    if (pos - r_start > 8 * 1024 * 1024)
+        un_log("stream sent %lld MB in %llu ms", (long long)((pos - r_start) >> 20), (unsigned long long)(now_ms() - t0));
     free(wb.data);
 }
 
@@ -2031,6 +2059,60 @@ static void *indexer_ask(void *arg) {
     un_log("newznab indexer=%s tt%s s%d e%d results=%d", iname, a->imdb, a->season, a->ep, got);
     a->got = got;
     return NULL;
+}
+
+/* ---------- NZB files of the last videos: the same source opens at once the next time ---------- */
+static void list_path(const char *url, char *out, size_t cap) {
+    uint64_t h = 1469598103934665603ULL; /* the link holds a key, so only a number is kept */
+    for (const unsigned char *p = (const unsigned char *)url; *p; p++) h = (h ^ *p) * 1099511628211ULL;
+    snprintf(out, cap, UN_LIST_DIR "/%016llx.nzb", (unsigned long long)h);
+}
+
+static char *list_load(const char *url, size_t *len) {
+    char path[96];
+    list_path(url, path, sizeof(path));
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    char *d = NULL;
+    long n = -1;
+    if (fseek(f, 0, SEEK_END) == 0 && (n = ftell(f)) > 0 && n < 48L * 1024 * 1024 && fseek(f, 0, SEEK_SET) == 0 &&
+        (d = (char *)malloc((size_t)n + 1)) != NULL) {
+        if (fread(d, 1, (size_t)n, f) == (size_t)n) { d[n] = 0; *len = (size_t)n; }
+        else { free(d); d = NULL; }
+    }
+    fclose(f);
+    if (d) (void)utimes(path, NULL); /* the oldest ones go first */
+    return d;
+}
+
+static void list_save(const char *url, const char *d, size_t len) {
+    char path[96], tmp[112];
+    list_path(url, path, sizeof(path));
+    snprintf(tmp, sizeof(tmp), "%s.new", path);
+    mkdir(UN_LIST_DIR, 0777);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    int ok = fwrite(d, 1, len, f) == len;
+    ok = fclose(f) == 0 && ok;
+    if (!ok || rename(tmp, path) != 0) { (void)unlink(tmp); return; }
+    for (;;) {
+        DIR *dir = opendir(UN_LIST_DIR);
+        if (!dir) return;
+        int count = 0;
+        time_t old = 0;
+        char oldest[384] = {0};
+        for (struct dirent *e; (e = readdir(dir)) != NULL;) {
+            if (e->d_name[0] == '.') continue;
+            char p[384];
+            struct stat st;
+            snprintf(p, sizeof(p), UN_LIST_DIR "/%s", e->d_name);
+            if (stat(p, &st) != 0) continue;
+            count++;
+            if (!oldest[0] || st.st_mtime < old) { old = st.st_mtime; snprintf(oldest, sizeof(oldest), "%s", p); }
+        }
+        closedir(dir);
+        if (count <= UN_LISTS || unlink(oldest) != 0) return;
+    }
 }
 
 static void *handle_client(void *arg) {
@@ -2272,8 +2354,12 @@ static void *handle_client(void *arg) {
             return NULL;
         }
         pool_fill(); /* logs in while the list of pieces downloads */
+        uint64_t nzb_t0 = now_ms();
         size_t xlen = 0;
-        char *xml = http_get_body(nzb_url, 48u * 1024u * 1024u, &xlen);
+        char *xml = list_load(nzb_url, &xlen);
+        int kept = xml != NULL;
+        if (!xml) xml = http_get_body(nzb_url, 48u * 1024u * 1024u, &xlen);
+        un_log("play tok=%s list of pieces: %zu bytes in %llu ms%s", tok, xlen, (unsigned long long)(now_ms() - nzb_t0), kept ? ", from the console" : "");
         if (!xml || xlen == 0) {
             un_log("play tok=%s nzb download failed (len=%zu)", tok, xlen);
             free(xml);
@@ -2289,6 +2375,7 @@ static void *handle_client(void *arg) {
             close(cfd);
             return NULL;
         }
+        if (!kept) list_save(nzb_url, xml, xlen);
         free(xml);
         const NzbFile *vf = nzb_pick_video_file(&doc);
         if (!vf || vf->segment_count == 0) {
