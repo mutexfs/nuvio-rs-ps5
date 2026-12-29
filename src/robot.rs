@@ -6,7 +6,7 @@
 //! holds it for 2 s, `w:500` waits, `pic:60000` waits for the first picture,
 //! `stop` leaves the player, `mark:name` writes the measurements to the log and
 //! `mark:shot1` saves the layer over the video.
-//! `open:tt123`, `sources`, `big:0`, `out:3`, `play:url` and `end` are handled by
+//! `open:tt123`, `sources`, `big:0`, `out:3`, `play:url`, `follow` and `end` are handled by
 //! the menu loop. When the player closes early the script goes on after `next`.
 
 use alloc::string::String;
@@ -40,6 +40,7 @@ static mut TAKEN: bool = false;
 /// Sources that did not open since the last picture.
 static mut FAILED: usize = 0;
 static mut LOOKED: i64 = 0;
+static mut FOLLOW: bool = false;
 
 fn parse(text: &str) -> Vec<Step> {
     let mut out = Vec::new();
@@ -98,7 +99,11 @@ pub fn active() -> bool {
 
 /// The script decides what plays, not "Try the next source" or autoplay.
 pub fn leads() -> bool {
-    active() && !taken()
+    active() && !taken() && unsafe { !FOLLOW }
+}
+
+pub fn follow() {
+    unsafe { FOLLOW = true }
 }
 
 pub fn taken() -> bool {

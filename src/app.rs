@@ -260,6 +260,8 @@ pub const AUDIO_OUTPUTS: [(&str, &str); 5] = [
     ("7.1 PCM", "For 7.1 receivers. Everything is unpacked by the PS5, without the Atmos height sound"),
 ];
 pub const AUDIO_DELAY_STEP_MS: usize = 20;
+/// Sources tried for one press, the first one included.
+pub const SOURCE_TRIES: usize = 5;
 /// How bright the TV gets, in nits. 0: the TV fits the picture itself.
 pub const HDR_PEAKS: [usize; 11] = [0, 400, 600, 800, 1000, 1200, 1400, 1700, 2000, 2500, 3000];
 
@@ -1207,8 +1209,8 @@ impl AppState {
     fn sort_sources(&mut self) {
         streams::sort_streams(&mut self.streams, self.sort_order);
         self.apply_dv_preference();
-        // What cannot play yet goes last, in the same order.
-        self.streams.sort_by_key(|s| s.ready < 0);
+        // What cannot play yet goes last, then copies of whole discs, in the same order.
+        self.streams.sort_by_cached_key(|s| if s.is_disc() { 2u8 } else { (s.ready < 0) as u8 });
         // The source used last for this title comes first, or for the next episode its kind of release.
         // Only one of them: the rest stays in the order that was asked for.
         self.stream_pinned.clear();
@@ -1402,6 +1404,18 @@ impl AppState {
             }
         }
         in_source
+    }
+
+    /// Puts the focus on the next source that was not tried: down the list first, then from the top.
+    pub fn next_source(&mut self, tried: &[String]) -> Option<usize> {
+        let list = self.filtered_stream_indices();
+        let from = (self.stream_idx + 1).min(list.len());
+        let at = (from..list.len()).chain(0..from).find(|&n| {
+            let s = &self.streams[list[n]];
+            s.ready >= 0 && !s.is_disc() && !tried.contains(&s.url)
+        })?;
+        self.stream_idx = at;
+        Some(list[at])
     }
 
     pub fn set_addons(&mut self, rows: Vec<AddonRow>) {
@@ -3409,7 +3423,7 @@ impl AppState {
                 row(Id::SourceRange, Choice, "Sources to show", "The list still shows everything when nothing fits", String::from(SOURCE_RANGES[self.source_range % SOURCE_RANGES.len()])),
                 row(Id::AutoplayNext, Toggle(self.settings_autoplay), "Autoplay next episode", "Start the next episode when one ends", none()),
                 row(Id::SkipIntro, Toggle(self.settings_skip), "Skip Intro", "A button to skip intros, recaps and credits. Asks introdb.app by title", none()),
-                row(Id::NextSource, Toggle(self.settings_next_source), "Try the next source", "Tries up to two more when a source does not start", none()),
+                row(Id::NextSource, Toggle(self.settings_next_source), "Try the next source", "Tries up to four more when a source does not start", none()),
                 row(Id::StartLast, Toggle(self.settings_start_last), "Start the last source", "Play goes on with the source used last. Circle stops it", none()),
                 row(Id::AudioLang, Choice, "Preferred audio language", "Used when the file has a matching track", lang(self.settings_audio_lang, "File default")),
                 row(Id::AudioOutput, Choice, "Sound output", AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].1, String::from(AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].0)),

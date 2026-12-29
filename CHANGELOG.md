@@ -21,6 +21,9 @@
 - After a jump the nearest picture is shown at once, while the player works its way to the exact place.
 - Some 4K films stood still after a jump, or partway through, while the sound went on or waited. The decoder was given old
   settings from the start of the file instead of the film's own.
+- When a source does not start, the loading screen says so and which one is tried next, up to four more. This now also
+  works when TorBox has no link for one.
+- Copies of whole Blu-ray discs rarely play. They are now last in the list and marked.
 - The menu on the left is shorter: Usenet and USB drive are now in Settings, Integrations.
 - Menu size and Player size in Settings, Appearance: Normal, Large and Extra large. Text stays sharp. Signing in,
   profiles and the Usenet page keep their size.

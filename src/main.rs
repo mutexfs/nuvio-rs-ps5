@@ -1668,6 +1668,22 @@ unsafe fn run_waiting(
     (out, back)
 }
 
+/// A source did not start: says so and picks the next one, or tells why none is left.
+fn try_another(fd: c_int, state: &mut AppState, tried: &[String], source: &str, error: &str, note: &mut String) -> Option<AppAction> {
+    let list = state.filtered_stream_indices();
+    let disc = list.get(state.stream_idx).and_then(|&i| state.streams.get(i)).map_or(false, |s| s.is_disc());
+    let next = state.next_source(tried);
+    log_bytes(fd, format!("[nuvio-rs] did not start ({}), tried={} another={}", error, tried.len(), next.is_some()).as_bytes());
+    if let Some(i) = next.filter(|_| state.settings_next_source && tried.len() < app::SOURCE_TRIES && !robot::leads()) {
+        let why = if disc { "is a full disc, not a video file" } else { "did not start" };
+        *note = format!("The {} source {}. Trying the next one, from {}", source, why, state.streams[i].name);
+        state.toast.clear();
+        return Some(AppAction::PlayStream(i));
+    }
+    state.toast = if tried.len() > 1 { format!("{} sources did not start. {}: {}", tried.len(), source, error) } else { String::from(error) };
+    None
+}
+
 /// Actions that wait on the network: the new screen is drawn before they run.
 fn is_slow(a: &AppAction) -> bool {
     matches!(
@@ -2820,6 +2836,8 @@ fn run_interactive_ui(
                     }
                     "out" => state.audio_output = arg.parse::<usize>().unwrap_or(0).min(app::AUDIO_OUTPUTS.len() - 1),
                     "home" => state.go_home(),
+                    // From here on "Try the next source" works as it does for a person.
+                    "follow" => robot::follow(),
                     // The same screen twenty times: how long drawing it and handing it over take.
                     "bench" => {
                         let (mut draw, mut show) = (0, 0);
@@ -2994,7 +3012,9 @@ fn run_interactive_ui(
                             }
                             dirty = true;
                             let mut next = Some(action);
-                            let mut tries = 0;
+                            // The sources that did not start, and what is said about the last one.
+                            let mut tried: Vec<String> = Vec::new();
+                            let mut note = String::new();
                             // The source used last starts without showing the list.
                             let mut quiet = false;
                             let mut carry: Option<gfx::LoadingScreen> = None;
@@ -3006,6 +3026,8 @@ fn run_interactive_ui(
                                 let mut file_from = None;
                                 state.files.playing = None;
                                 let is_trailer = action == AppAction::PlayTrailer;
+                                let is_source = matches!(action, AppAction::PlayStream(_));
+                                let mut link = String::new();
                                 if is_trailer {
                                     file_from = Some(0);
                                     screen = Some(gfx::LoadingScreen::new(state.current_detail_meta()));
@@ -3028,8 +3050,12 @@ fn run_interactive_ui(
                                 }
                                 if let AppAction::PlayStream(i) = &action {
                                     screen = Some(carry.take().unwrap_or_else(|| gfx::LoadingScreen::new(state.current_detail_meta())));
+                                    if let Some(sc) = screen.as_mut() {
+                                        sc.note = core::mem::take(&mut note);
+                                    }
                                     if let Some(s) = state.streams.get(*i) {
                                         source = s.name.clone();
+                                        link = s.url.clone();
                                         listed_mb = s.size_mb;
                                         played = state.current_detail_meta().map(|m| Choice::new(&m.id, s));
                                     }
@@ -3081,6 +3107,13 @@ fn run_interactive_ui(
                                 if back && quiet {
                                     quiet = false;
                                     next = Some(state.handle_key(NavKey::Back));
+                                    continue;
+                                }
+                                // No link for this source: the same as one that does not open.
+                                if is_source && !back && playback.is_none() && debrid::only_this_source(&state.toast) {
+                                    tried.push(link);
+                                    let error = core::mem::take(&mut state.toast);
+                                    next = try_another(fd, state, &tried, &source, &error, &mut note);
                                     continue;
                                 }
                                 let (url, payload, mut screen) = match (playback, screen) {
@@ -3167,14 +3200,9 @@ fn run_interactive_ui(
                                         }
                                     }
                                     // Nothing was shown: put the focus on the next source.
-                                    if r.pos_ms == 0 && file_from.is_none() && state.stream_idx + 1 < state.filtered_stream_indices().len() {
-                                        state.stream_idx += 1;
-                                        tries += 1;
-                                        if state.settings_next_source && tries < 3 && !robot::leads() {
-                                            next = state.filtered_stream_indices().get(state.stream_idx).map(|&i| AppAction::PlayStream(i));
-                                            log_bytes(fd, format!("[nuvio-rs] did not start ({}), trying the next source", r.error).as_bytes());
-                                            state.toast.clear();
-                                        }
+                                    if r.pos_ms == 0 && is_source {
+                                        tried.push(link);
+                                        next = try_another(fd, state, &tried, &source, &r.error, &mut note);
                                     }
                                 }
                                 state.status_line = r.status;
@@ -3207,6 +3235,7 @@ fn run_interactive_ui(
                                         let _ = state.handle_key(NavKey::Back);
                                         break;
                                     }
+                                    tried.clear();
                                     // Stay with the same source when it has this episode too.
                                     let list = state.filtered_stream_indices();
                                     next = list

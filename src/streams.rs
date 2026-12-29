@@ -1,6 +1,7 @@
 //! Zero-dependency #![no_std] parser & sorter for ps5-usenet /stream/movie/<id>.json responses.
 //! Default sort order: file size descending (matches user preference).
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -66,6 +67,12 @@ pub fn ready_mark(name: &str) -> i8 {
 }
 
 impl StreamEntry {
+    /// A copy of a whole Blu-ray instead of a video file. It rarely plays, so it is listed last.
+    pub fn is_disc(&self) -> bool {
+        let file = self.torrent.as_ref().map_or("", |t| t.filename.as_str());
+        says_disc(&format!("{} {}", self.title, file), self.size_mb)
+    }
+
     pub fn is_dv(&self) -> bool {
         self.badge.contains("DV")
     }
@@ -155,6 +162,25 @@ pub fn contains_ci(hay: &str, needle: &str) -> bool {
 /// Like `contains_ci`, but not inside another word: "DV" is not in "DVDRip" or "Adventure".
 fn has_word(hay: &str, word: &str) -> bool {
     hay.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.eq_ignore_ascii_case(word))
+}
+
+/// Remuxes and encodes say so; a full disc has the codec name of the disc itself ("BluRay AVC").
+pub fn says_disc(text: &str, size_mb: u64) -> bool {
+    let has = |list: &[&str]| list.iter().any(|w| contains_ci(text, w));
+    if text.split_whitespace().any(|w| w.len() > 4 && w.to_ascii_lowercase().ends_with(".iso")) {
+        return true;
+    }
+    if has(&["remux", ".mkv", ".mp4", ".m4v", ".avi", ".ts ", "x264", "x265", "h264", "h265", "h.264", "h.265", "h 264", "h 265", "bdrip", "brrip", "web-dl", "webrip"]) {
+        return false;
+    }
+    if has(&["bdmv", "fullbluray", "full bluray", "full blu-ray", "full.bluray", "full.blu-ray", "complete.bluray", "complete bluray", "complete.uhd.bluray", "complete uhd bluray"])
+        || ["bd25", "bd50", "bd66", "bd100"].iter().any(|w| has_word(text, w))
+    {
+        return true;
+    }
+    let bluray = has(&["bluray", "blu-ray", "blu ray", "blu.ray"]);
+    let lossless = has(&["truehd", "dts-hd", "dts hd", "dtshd", "lpcm"]);
+    bluray && (size_mb >= 15 << 10 && (has_word(text, "avc") || has(&["vc-1", "vc1"])) || size_mb >= 40 << 10 && has_word(text, "hevc") && lossless)
 }
 
 pub fn says_dv(title: &str) -> bool {

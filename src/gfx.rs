@@ -2519,6 +2519,9 @@ fn draw_stream_card(
 
     // Badge chips: height 20dp, radius 6dp, labelSmall, #0A0C0C bg.
     let mut badges = stream_badge_list(stream);
+    if stream.is_disc() {
+        badges.insert(0, "FULL DISC, MAY NOT PLAY".into());
+    }
     let last = state.is_last_used(stream);
     let alike = !last && !state.stream_pinned.is_empty() && state.stream_pinned == stream.url;
     if last {
@@ -4423,6 +4426,8 @@ pub fn wait_spot(state: &AppState) -> (usize, usize) {
 
 /// The full-screen picture between choosing a source and the first frame.
 pub struct LoadingScreen {
+    /// A second, smaller line: why another source is being tried.
+    pub note: String,
     pub title: String,
     pub logo: String,
     pub backdrop: String,
@@ -4439,6 +4444,7 @@ impl LoadingScreen {
 
     pub fn new(meta: Option<&MetaItem>) -> Self {
         Self {
+            note: String::new(),
             title: meta.map(|m| m.name.clone()).unwrap_or_default(),
             logo: meta.map(|m| m.logo.clone()).unwrap_or_default(),
             backdrop: meta.map(|m| if m.background.is_empty() { m.poster.clone() } else { m.background.clone() }).unwrap_or_default(),
@@ -4509,6 +4515,9 @@ impl LoadingScreen {
             }
         }
         text_center(fb, lw() / 2, lh() / 2 + dp(120.0) - LH_LABEL_M / 2, message, FS_LABEL_M, 0xFFB8_B8B8, WEIGHT_MEDIUM);
+        if !self.note.is_empty() {
+            text_center(fb, lw() / 2, lh() / 2 + dp(172.0), &self.note, FS_BODY_M, C_WHITE, WEIGHT_MEDIUM);
+        }
         draw_prompts(fb, lw() - 64 - prompts_width(&[(&[Pad::Circle], "Cancel")]), lh() - 34, &[(&[Pad::Circle], "Cancel")]);
     }
 }

@@ -499,6 +499,11 @@ impl Known {
     }
 }
 
+/// Another source can still work, unless this is about the account or the connection.
+pub fn only_this_source(msg: &str) -> bool {
+    !msg.is_empty() && !msg.contains("Settings") && !msg.contains("connection")
+}
+
 /// The video did not play: ask everything again the next time.
 pub fn forget(cfg: &DebridConfig, t: &TorrentRef, episode: Option<(u16, u16)>) {
     let key = known_key(t, episode);

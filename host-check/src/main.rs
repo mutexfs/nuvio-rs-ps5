@@ -1012,6 +1012,37 @@ fn test_live_sources() {
     assert!(!choices::to_json(&both).contains("http") && !st.choices.set(both[0].clone()));
     println!("PASS live sources");
 
+    // Copies of whole discs go last. The next source is one that can play and was not tried.
+    for (t, mb, want) in [
+        ("Predestination.2014.Blu-ray.CEE.1080p.AVC.DTS-HD.MA.5.1-NoGroup 45.30 GB", 46387, true),
+        ("Film.2014.1080p.BluRay.AVC.DTS-HD.MA.5.1-RARBG", 43000, true), ("Film [FullBluRay 1080p][Castellano AC3 5.1]", 43000, true),
+        ("Film.2020.COMPLETE.UHD.BLURAY-GRP", 70000, true), ("Film 2160p UHD BluRay HEVC TrueHD 7.1 Atmos-GRP", 80000, true), ("Film.iso", 0, true),
+        ("Film.2014.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-RARBG.mkv", 43000, false), ("Film (2014) BDRemux 1080p", 43000, false),
+        ("Film.2014.1080p.BluRay.x265-RARBG.mp4", 2600, false), ("Film.2014.1080p.BluRay.AVC.AAC-GRP", 4000, false),
+        ("Film 2160p BluRay HEVC DV TrueHD-GRP film.mkv", 60000, false), ("Isolation.2005.1080p.BluRay.x264", 9000, false), ("The.Isochron.2019.1080p.WEB-DL", 9000, false),
+    ] {
+        assert_eq!(streams::says_disc(t, mb), want, "{}", t);
+    }
+    let mut st = AppState::new();
+    st.settings_prefer_dv = false;
+    st.screen = app::Screen::Streams;
+    st.begin_sources(vec!["A".into()]);
+    let mut wait = mk("http://a/w", "Wait", 500);
+    wait.ready = -1;
+    st.source_result(0, Some(vec![mk("http://a/d", "Film.1080p.BluRay.AVC.DTS-HD-X", 45000), mk("http://a/1", "One", 900), wait, mk("http://a/2", "Two", 800)]));
+    let names = |st: &AppState| st.filtered_stream_indices().iter().map(|&i| st.streams[i].url.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&st), ["http://a/1", "http://a/2", "http://a/w", "http://a/d"]);
+    st.stream_idx = 3; // the disc, picked by hand: from there back to the top
+    let mut tried = vec!["http://a/d".to_string()];
+    for want in ["http://a/1", "http://a/2"] {
+        let i = st.next_source(&tried).unwrap();
+        assert_eq!(st.streams[i].url, want);
+        tried.push(want.into());
+    }
+    assert!(st.next_source(&tried).is_none() && st.stream_idx == 1);
+    assert!(debrid::only_this_source("TorBox could not open this source. Try another one.") && !debrid::only_this_source("Connect TorBox in Settings first") && !debrid::only_this_source(""));
+    println!("PASS next source");
+
     // Next episode of a show: one source like last time, then strictly by size.
     let mut st = AppState::new();
     st.settings_prefer_dv = false;
