@@ -1,5 +1,6 @@
 """Plays scrambled posts from a make-believe Usenet server (runs in Docker, see test_hidden.sh)."""
 import hashlib
+import http.server
 import json
 import os
 import random
@@ -81,10 +82,26 @@ def post(files, seg=20000, edit=None):
 
 
 TRIM = None
+LOGINS = 99   # how many the server allows at once
+HANG_UP = 0   # drops the connection after so many pieces
+ON = 0
 
 
 class News(socketserver.StreamRequestHandler):
     def handle(self):
+        global ON
+        if ON >= LOGINS:
+            return self.wfile.write(b"502 too many connections\r\n")
+        ON += 1
+        try:
+            self.serve()
+        except OSError:
+            pass
+        finally:
+            ON -= 1
+
+    def serve(self):
+        served = 0
         self.wfile.write(b"200 hi\r\n")
         for line in self.rfile:
             w = line.decode("latin1").strip()
@@ -94,6 +111,9 @@ class News(socketserver.StreamRequestHandler):
                 self.wfile.write(b"281 ok\r\n")
             elif w.upper().startswith(("BODY", "ARTICLE")):
                 GO.wait(30)
+                served += 1
+                if HANG_UP and served > HANG_UP:
+                    return
                 b = ART.get(w.split("<")[-1].rstrip(">"))
                 if TRIM is not None and b and b not in TRIM:  # cut short the first time, without a checksum
                     TRIM.add(b)
@@ -112,10 +132,23 @@ class Server(socketserver.ThreadingTCPServer):
 
 threading.Thread(target=Server(("127.0.0.1", 1119), News).serve_forever, daemon=True).start()
 os.makedirs("/data/usenet", exist_ok=True)
-json.dump({"host": "127.0.0.1", "port": 1119, "tls": False, "user": "a", "pass": "b", "conns": 6}, open("/data/usenet/config.json", "w"))
+json.dump({"host": "127.0.0.1", "port": 1119, "tls": False, "user": "a", "pass": "b", "conns": 6, "indexers": [{"name": n, "url": "http://127.0.0.1:1120/%s/api" % n, "api_key": "k"} for n in ("one", "two", "three")]}, open("/data/usenet/config.json", "w"))
 helper = subprocess.Popen(["/tmp/un"], stdout=open("/tmp/un.out", "w"), stderr=subprocess.STDOUT)
 time.sleep(2)
 B = "http://127.0.0.1:8788"
+
+
+class Index(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def do_GET(self):
+        time.sleep(1)
+        who = self.path.split("/")[1]
+        b = ("<rss><channel>" + "".join('<item><title>%s %d</title><link>http://127.0.0.1:1120/x</link><enclosure url="http://127.0.0.1:1120/%s%d" length="5000000000" type="application/x-nzb"/></item>' % (who, i, who, i) for i in range(3)) + "</channel></rss>").encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+
+threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 1120), Index).serve_forever, daemon=True).start()
 
 
 def play(files, want, rng=None, edit=None):
@@ -131,6 +164,12 @@ def play(files, want, rng=None, edit=None):
         return "NO ANSWER %s" % e
 
 
+def search():
+    t = time.time()
+    j = json.load(urllib.request.urlopen(B + "/stream/movie/tt1234567.json", timeout=20))["streams"]
+    return "%d results, %s" % (len(j), "together" if time.time() - t < 1.9 else "one after the other")
+
+
 film = b"\x1a\x45\xdf\xa3" + random.randbytes(1500000)
 rnd = lambda: "%032x" % random.getrandbits(128)
 bad = 0
@@ -143,6 +182,7 @@ def check(what, result, want):
     print("PASS" if ok else "FAIL", what, "->", result[:90], flush=True)
 
 
+check("three slow indexers are asked", search(), "9 results, together")
 r5 = [(rnd(), p) for p in rar5(film, 100000)]
 par = [(rnd(), b"PAR2\0PKT" + random.randbytes(90000)) for _ in range(3)]
 mix = r5 + par
@@ -228,6 +268,33 @@ check("24 in use at once", "PLAYS" if got == ["PLAYS"] * 24 else str(sorted(set(
 TRIM = set()
 check("every piece arrives cut short the first time", play(one, film), "PLAYS")
 TRIM = None
+
+
+reload = lambda: urllib.request.urlopen(urllib.request.Request(B + "/reload", b"", method="POST"), timeout=20).read()
+LOGINS = 0
+reload(); time.sleep(0.5)
+LOGINS = 2
+check("the server allows two logins of six", play(one, film), "PLAYS")
+check("the same, a scrambled set", play(mix, film), "PLAYS")
+LOGINS = 99
+HANG_UP = 7
+check("the server hangs up after every seven pieces", play(one, film), "PLAYS")
+check("the same, a scrambled set", play(mix, film), "PLAYS")
+HANG_UP = 0
+def stress():
+    a = random.randrange(0, len(film) - 1); b = min(len(film) - 1, a + random.randrange(1, 400000))
+    try:
+        r = urllib.request.urlopen(urllib.request.Request(jump, headers={"Range": "bytes=%d-%d" % (a, b)}), timeout=60)
+        if random.random() < 0.5: r.read(random.randrange(1, 50000)); r.close(); return
+        said.append(r.read() == film[a:b + 1])
+    except Exception as e:
+        said.append(str(e))
+for what, files in (("plain file", one), ("scrambled set", mix)):
+    jump, said = add(files), []
+    for _ in range(12):
+        ts = [threading.Thread(target=stress) for _ in range(12)]; [t.start() for t in ts]; [t.join() for t in ts]
+    check("144 wild jumps, half of them given up: " + what, "PLAYS" if set(said) == {True} else str(set(said)), "PLAYS")
+urllib.request.urlopen(B + "/warm", timeout=5).read()
 
 
 def hurt(which, how):

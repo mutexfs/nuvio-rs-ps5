@@ -484,6 +484,7 @@ struct Feeds {
 }
 
 const PAGE_TIMEOUT: i64 = 15;
+const WARM_EVERY_MS: i64 = 60_000;
 const HOME_FILE_MAX: usize = 8 * 1024 * 1024;
 
 /// Downloads the manifests that are missing; Home reloads when they are in.
@@ -2731,6 +2732,7 @@ fn run_interactive_ui(
     acc: &mut Account,
     feeds: &mut Feeds,
 ) {
+    let mut warm_at = 0i64;
     let (home_t0, mut home_seen) = (unsafe { nuvio_now_ms() }, 0);
     unsafe {
         let mut pad_handle = pad;
@@ -3262,6 +3264,14 @@ fn run_interactive_ui(
                 log_bytes(fd, b"[nuvio-rs] library could not be saved");
             }
             start_push(state, feeds, acc, pass_at);
+            // The Usenet helper stays logged in as long as it hears this.
+            if pass_at >= warm_at && state.usenet_health.ok && state.usenet_health.configured {
+                warm_at = pass_at + WARM_EVERY_MS;
+                bg::submit(Slot::Warm, 0, 0, true, Box::new(|| {
+                    let _ = net::get(net::USENET_PORT, "/warm", &[], 3, 1024);
+                    Got::Failed
+                }));
+            }
             // The TV may have been used since: look again now and then.
             if feeds.sync_at > 0 && pass_at > feeds.sync_at && state.screen == Screen::Home && !robot::active() {
                 feeds.sync_at = pass_at + SYNC_EVERY_MS;

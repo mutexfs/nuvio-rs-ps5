@@ -31,4 +31,14 @@ int nntp_fetch_body_yenc(NntpClient *c, const char *msgid,
                          uint8_t *out, size_t out_cap, size_t *out_len,
                          YencState *out_yenc);
 
+/* The two halves of it. The next piece can be asked for before the last one is read. */
+#define NNTP_PROGRESS_STEP (64u * 1024u)
+typedef void (*NntpProgress)(void *ctx, size_t have, const YencState *y);
+int nntp_ask_body(NntpClient *c, const char *msgid);
+int nntp_read_body_yenc(NntpClient *c, uint8_t *out, size_t out_cap, size_t *out_len,
+                        YencState *out_yenc, NntpProgress progress, void *ctx);
+
+/* 0 when the server still answers on this connection. */
+int nntp_ping(NntpClient *c);
+
 int nntp_quit(NntpClient *c);

@@ -47,7 +47,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define UN_VERSION      "0.7.1"
+#define UN_VERSION      "0.8.0"
 #define UN_PORT         8788
 #define UN_CONF_PATH    "/data/usenet/config.json"
 #define UN_LOG_PATH     "/data/usenet/usenet.log"
@@ -57,6 +57,8 @@
 #define UN_CACHE_SLOTS  96                    /* ~72 MiB decoded segment LRU cache */
 #define UN_MAX_NZBS     8
 #define UN_MAX_CONNS    16
+#define UN_KEEP_CONNS   4                     /* stay logged in while the app is open */
+#define UN_AHEAD_BYTES  (64u * 1024u * 1024u) /* asked for in front of the reader, at most */
 #define UN_MAX_INDEXERS 4
 #define UN_MAX_RESULTS  256
 #define UN_MAX_REDIRECT 5
@@ -535,13 +537,22 @@ static void nzb_put(ActiveNzb *n) {
     pthread_mutex_unlock(&g_nzb_mu);
 }
 
+/* A piece in memory: waiting for a connection, arriving, here, or not to be had (`rc`). */
+enum { SEG_EMPTY = 0, SEG_QUEUED, SEG_LOADING, SEG_HERE, SEG_FAILED };
 typedef struct {
-    int valid;
-    int loading;
+    int state;
+    int rc;
+    int tries;
+    int waiting;        /* requests that need it now; it stays in its place meanwhile */
+    uint64_t reader;    /* the newest request goes first, and in it the first piece */
+    uint64_t order;
+    uint64_t want;      /* room it probably needs */
+    char msgid[256];
     char nzb_id[32];
     size_t seg_idx;
-    size_t len;
+    size_t len;         /* while it arrives: what is there so far */
     uint64_t file_size; /* of the whole posted file, from the article */
+    uint64_t part_len;  /* of this piece once it is complete, 0 when it does not say */
     uint64_t last_use;
     uint8_t *data;
     size_t cap;
@@ -551,7 +562,8 @@ static SegSlot g_cache[UN_CACHE_SLOTS];
 static uint64_t g_clock = 0;
 static size_t g_cache_bytes = 0;
 static pthread_mutex_t g_cache_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_cache_cv = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_cache_cv = PTHREAD_COND_INITIALIZER; /* a piece moved on */
+static pthread_cond_t g_job_cv = PTHREAD_COND_INITIALIZER;   /* a piece is waiting */
 
 /* Article sizes differ a lot between posts (0.7 MiB up to several MiB), so slot
  * buffers are sized on demand. Call with g_cache_mu held and the slot loading. */
@@ -568,7 +580,7 @@ static int slot_reserve(int slot, size_t want) {
     while (g_cache_bytes + want > UN_CACHE_BUDGET) {
         int victim = -1;
         for (int i = 0; i < UN_CACHE_SLOTS; i++) {
-            if (i == slot || g_cache[i].loading || !g_cache[i].data) continue;
+            if (i == slot || g_cache[i].state == SEG_LOADING || !g_cache[i].data) continue;
             if (victim < 0 || g_cache[i].last_use < g_cache[victim].last_use) victim = i;
         }
         if (victim < 0) break;
@@ -576,7 +588,7 @@ static int slot_reserve(int slot, size_t want) {
         g_cache[victim].data = NULL;
         g_cache_bytes -= g_cache[victim].cap;
         g_cache[victim].cap = 0;
-        g_cache[victim].valid = 0;
+        if (g_cache[victim].state == SEG_HERE) g_cache[victim].state = SEG_EMPTY;
     }
     me->data = (uint8_t *)malloc(want);
     if (!me->data) return -1;
@@ -589,6 +601,7 @@ static int slot_reserve(int slot, size_t want) {
 typedef struct {
     int in_use;
     int alive;
+    uint64_t used_ms; /* last answer */
     UnConn uc;
     NntpClient nc;
     NntpIo io;
@@ -597,6 +610,12 @@ typedef struct {
 static PoolSlot g_pool[UN_MAX_CONNS];
 static pthread_mutex_t g_pool_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_pool_cv = PTHREAD_COND_INITIALIZER;
+
+static uint64_t now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
 
 static void pool_close_slot(PoolSlot *s) {
     if (s->alive) {
@@ -632,6 +651,7 @@ static int pool_open_slot(PoolSlot *s, const UsenetConfig *cfg, int *out_banner,
     if (rc != 0) { unconn_close(&s->uc); return rc; }
 
     s->alive = 1;
+    s->used_ms = now_ms();
     return 0;
 }
 
@@ -664,163 +684,10 @@ static int pool_acquire(const UsenetConfig *cfg, int *out_idx) {
 static void pool_release(int idx, int keep_alive) {
     pthread_mutex_lock(&g_pool_mu);
     if (!keep_alive) pool_close_slot(&g_pool[idx]);
+    g_pool[idx].used_ms = now_ms();
     g_pool[idx].in_use = 0;
     pthread_cond_signal(&g_pool_cv);
     pthread_mutex_unlock(&g_pool_mu);
-}
-
-static int fetch_article_to_buf(const char *msgid, uint8_t *buf, size_t cap, size_t *out_len, YencState *out_y) {
-    UsenetConfig cfg;
-    pthread_mutex_lock(&g_cfg_mu);
-    cfg = g_cfg;
-    pthread_mutex_unlock(&g_cfg_mu);
-    if (!cfg.loaded) return -10;
-
-    int idx = -1;
-    if (pool_acquire(&cfg, &idx) != 0) return -11;
-    PoolSlot *s = &g_pool[idx];
-
-    int rc = -1, healthy = 0;
-    for (int attempt = 0; attempt < 2; attempt++) {
-        if (!s->alive) {
-            rc = pool_open_slot(s, &cfg, NULL, NULL);
-            if (rc != 0) continue; /* a refused handshake usually works the second time */
-        }
-        rc = nntp_fetch_body_yenc(&s->nc, msgid, buf, cap, out_len, out_y);
-        if (rc == 1) {
-            un_log("article checksum differs, length ok (%zu bytes)", *out_len);
-            rc = 0;
-        }
-        if (rc == 0) break;
-        if (rc == -3 || rc == -4 || rc == -430 || rc == -423 || rc == -420 || rc == -451) {
-            /* The server answered in full: the article is unusable, the connection is fine. */
-            un_log("article unusable rc=%d decoded=%zu msgid_len=%zu", rc, *out_len, strlen(msgid));
-            healthy = 1;
-            break;
-        }
-        un_log("article fetch rc=%d (attempt %d)", rc, attempt + 1);
-        /* Transport error — reconnect once */
-        pool_close_slot(s);
-    }
-
-    pool_release(idx, rc == 0 || healthy);
-
-    pthread_mutex_lock(&g_stat_mu);
-    if (rc == 0) g_articles_ok++; else g_articles_err++;
-    pthread_mutex_unlock(&g_stat_mu);
-    return rc;
-}
-
-/* Downloads into a slot marked loading. `hint` is the encoded size from the NZB,
- * which is normally above the decoded size; when it is wrong the buffer doubles. */
-static int fetch_into_slot(int slot, const char *msgid, uint64_t hint, size_t *got, YencState *y) {
-    size_t want = hint > UN_MAX_SEG_BUF ? UN_MAX_SEG_BUF : (size_t)hint;
-    for (;;) {
-        pthread_mutex_lock(&g_cache_mu);
-        int ok = slot_reserve(slot, want) == 0;
-        uint8_t *buf = g_cache[slot].data;
-        size_t cap = g_cache[slot].cap;
-        pthread_mutex_unlock(&g_cache_mu);
-        if (!ok) { un_log("no memory for a %zu byte article", want); return -12; }
-        *got = 0;
-        memset(y, 0, sizeof(*y));
-        int rc = fetch_article_to_buf(msgid, buf, cap, got, y);
-        if (rc != -3 || cap >= UN_MAX_SEG_BUF) return rc;
-        want = cap * 2;
-    }
-}
-
-typedef struct {
-    char nzb_id[32];
-    size_t seg_idx;
-    uint64_t hint;
-    char msgid[256];
-} PrefetchJob;
-
-static int spawn_detached(void *(*fn)(void *), void *arg);
-
-static void *seg_prefetch_worker(void *arg) {
-    PrefetchJob *job = (PrefetchJob *)arg;
-    pthread_mutex_lock(&g_cache_mu);
-    for (int i = 0; i < UN_CACHE_SLOTS; i++) {
-        if ((g_cache[i].valid || g_cache[i].loading) &&
-            g_cache[i].seg_idx == job->seg_idx &&
-            strcmp(g_cache[i].nzb_id, job->nzb_id) == 0) {
-            pthread_mutex_unlock(&g_cache_mu);
-            free(job);
-            return NULL;
-        }
-    }
-    int slot = -1;
-    uint64_t oldest = UINT64_MAX;
-    for (int i = 0; i < UN_CACHE_SLOTS; i++) {
-        if (g_cache[i].loading) continue;
-        if (!g_cache[i].valid) { slot = i; break; }
-        if (g_cache[i].last_use < oldest) { oldest = g_cache[i].last_use; slot = i; }
-    }
-    if (slot < 0) { pthread_mutex_unlock(&g_cache_mu); free(job); return NULL; }
-
-    g_cache[slot].valid = 0;
-    g_cache[slot].loading = 1;
-    g_cache[slot].seg_idx = job->seg_idx;
-    g_cache[slot].last_use = ++g_clock;
-    snprintf(g_cache[slot].nzb_id, sizeof(g_cache[slot].nzb_id), "%s", job->nzb_id);
-    pthread_mutex_unlock(&g_cache_mu);
-
-    size_t got = 0;
-    YencState y;
-    int rc = fetch_into_slot(slot, job->msgid, job->hint, &got, &y);
-
-    pthread_mutex_lock(&g_cache_mu);
-    g_cache[slot].loading = 0;
-    if (rc == 0 && got > 0) {
-        g_cache[slot].valid = 1;
-        g_cache[slot].len = got;
-        g_cache[slot].file_size = y.total_size;
-        g_cache[slot].last_use = ++g_clock;
-    } else {
-        g_cache[slot].valid = 0;
-    }
-    pthread_cond_broadcast(&g_cache_cv);
-    pthread_mutex_unlock(&g_cache_mu);
-    free(job);
-    return NULL;
-}
-
-static void prefetch_seg(const char *nzb_id, size_t key, const NzbSegment *seg) {
-    pthread_mutex_lock(&g_cache_mu);
-    int exists = 0;
-    for (int k = 0; k < UN_CACHE_SLOTS; k++) {
-        if ((g_cache[k].valid || g_cache[k].loading) &&
-            g_cache[k].seg_idx == key &&
-            strcmp(g_cache[k].nzb_id, nzb_id) == 0) { exists = 1; break; }
-    }
-    pthread_mutex_unlock(&g_cache_mu);
-    if (exists) return;
-    PrefetchJob *job = (PrefetchJob *)calloc(1, sizeof(*job));
-    if (!job) return;
-    snprintf(job->nzb_id, sizeof(job->nzb_id), "%s", nzb_id);
-    job->seg_idx = key;
-    job->hint = seg->bytes;
-    snprintf(job->msgid, sizeof(job->msgid), "%s", seg->msgid);
-    spawn_detached(seg_prefetch_worker, job);
-}
-
-static int prefetch_ahead(void) {
-    pthread_mutex_lock(&g_cfg_mu);
-    int ahead = g_cfg.conns > 0 ? g_cfg.conns : 6;
-    pthread_mutex_unlock(&g_cfg_mu);
-    return ahead > 8 ? 8 : ahead;
-}
-
-static void schedule_seg_prefetch(const char *nzb_id, const Volume *vols, size_t nvols, size_t vol, size_t seg) {
-    for (int left = prefetch_ahead(); left > 0; left--) {
-        if (++seg >= vols[vol].file->segment_count) {
-            if (++vol >= nvols) break;
-            seg = 0;
-        }
-        prefetch_seg(nzb_id, VOL_SEG(vol, seg), &vols[vol].file->segments[seg]);
-    }
 }
 
 typedef struct { uint8_t *data; size_t cap; } GrowBuf;
@@ -837,67 +704,490 @@ static int grow_copy(GrowBuf *out, const uint8_t *src, size_t len) {
     return 0;
 }
 
-static int get_seg_copy(const char *nzb_id, size_t seg_idx, const char *msgid, uint64_t hint,
-                        GrowBuf *out, size_t *out_len, YencState *out_y) {
+/* ---------- Fetching: one worker per connection, the most urgent piece first ---------- */
+static int spawn_detached(void *(*fn)(void *), void *arg);
+static uint64_t g_reader = 0, g_order = 0; /* under g_cache_mu, like the workers' numbers */
+static int g_workers = 0, g_workers_want = 0, g_workers_idle = 0;
+static int g_pipe_bad = 0; /* connections lost with a second piece asked for */
+
+#define UN_WARM_MS 150000u /* the app asks again every minute */
+static pthread_cond_t g_keep_cv = PTHREAD_COND_INITIALIZER;
+static uint64_t g_warm_until = 0, g_open_after = 0; /* under g_pool_mu */
+static int g_streams = 0;
+
+static uint64_t reader_new(void) {
     pthread_mutex_lock(&g_cache_mu);
-    for (;;) {
-        for (int i = 0; i < UN_CACHE_SLOTS; i++) {
-            if ((g_cache[i].valid || g_cache[i].loading) &&
-                g_cache[i].seg_idx == seg_idx &&
-                strcmp(g_cache[i].nzb_id, nzb_id) == 0) {
-                if (g_cache[i].valid) {
-                    int crc = grow_copy(out, g_cache[i].data, g_cache[i].len);
-                    *out_len = crc == 0 ? g_cache[i].len : 0;
-                    if (out_y) { memset(out_y, 0, sizeof(*out_y)); out_y->total_size = g_cache[i].file_size; }
-                    g_cache[i].last_use = ++g_clock;
-                    pthread_mutex_unlock(&g_cache_mu);
-                    return crc;
-                }
-                pthread_cond_wait(&g_cache_cv, &g_cache_mu);
-                goto retry;
+    uint64_t r = ++g_reader;
+    pthread_mutex_unlock(&g_cache_mu);
+    return r;
+}
+
+static int conn_count(void) {
+    pthread_mutex_lock(&g_cfg_mu);
+    int n = g_cfg.conns > 0 ? g_cfg.conns : 6;
+    pthread_mutex_unlock(&g_cfg_mu);
+    return n > UN_MAX_CONNS ? UN_MAX_CONNS : n;
+}
+
+static int slot_find(const char *nzb_id, size_t key) {
+    for (int i = 0; i < UN_CACHE_SLOTS; i++)
+        if (g_cache[i].state != SEG_EMPTY && g_cache[i].seg_idx == key && strcmp(g_cache[i].nzb_id, nzb_id) == 0) return i;
+    return -1;
+}
+
+static void slot_queue(SegSlot *s, uint64_t reader) {
+    s->state = SEG_QUEUED;
+    s->rc = 0;
+    s->tries = 0;
+    s->len = 0;
+    s->reader = reader;
+    s->order = ++g_order;
+    pthread_cond_signal(&g_job_cv);
+}
+
+static void job_return(int slot);
+
+/* The next piece for a worker, or -1. */
+static int job_take(int calm_only) {
+    int best = -1;
+    for (int i = 0; i < UN_CACHE_SLOTS; i++) {
+        const SegSlot *s = &g_cache[i], *b = best < 0 ? NULL : &g_cache[best];
+        if (s->state != SEG_QUEUED) continue;
+        if (!b || (s->waiting > 0) > (b->waiting > 0) ||
+            ((s->waiting > 0) == (b->waiting > 0) && (s->reader > b->reader || (s->reader == b->reader && s->order < b->order)))) best = i;
+    }
+    /* Behind another piece is no place for one that somebody waits for. */
+    if (best < 0 || (calm_only && g_cache[best].waiting > 0)) return -1;
+    g_cache[best].state = SEG_LOADING;
+    return best;
+}
+
+/* What one connection is doing. */
+typedef struct {
+    PoolSlot *p;
+    int me;
+    int cur;
+    int next; /* asked for already, its answer comes after `cur` */
+    int broken;
+} Lane;
+
+static void slot_facts(SegSlot *s, const YencState *y) {
+    s->file_size = y->total_size;
+    s->part_len = y->seen_part && y->part_end >= y->part_begin ? y->part_end - y->part_begin + 1 : 0;
+}
+
+static void job_progress(void *ctx, size_t have, const YencState *y) {
+    Lane *l = (Lane *)ctx;
+    SegSlot *s = &g_cache[l->cur];
+    pthread_mutex_lock(&g_cache_mu);
+    s->len = have;
+    slot_facts(s, y);
+    /* Halfway, the next one is asked for, so the line is never quiet. Not sooner: after a jump
+     * it would only be in the way. */
+    int next = -1;
+    if (l->next < 0 && !l->broken && have * 2 >= s->want && g_pipe_bad < 3 && g_workers_idle == 0 && l->me < g_workers_want)
+        next = job_take(1);
+    pthread_cond_broadcast(&g_cache_cv);
+    pthread_mutex_unlock(&g_cache_mu);
+    if (next < 0) return;
+    if (nntp_ask_body(&l->p->nc, g_cache[next].msgid) == 0) l->next = next;
+    else { job_return(next); l->broken = 1; }
+}
+
+/* The end of a try. `again`: worth another one. */
+static void job_done(int slot, int rc, size_t got, const YencState *y, int again) {
+    SegSlot *s = &g_cache[slot];
+    pthread_mutex_lock(&g_cache_mu);
+    if (rc == 0) {
+        s->state = SEG_HERE;
+        s->len = got;
+        slot_facts(s, y);
+        s->last_use = ++g_clock;
+    } else if (again && ++s->tries < 2) {
+        s->state = SEG_QUEUED;
+        s->len = 0;
+        pthread_cond_signal(&g_job_cv);
+    } else {
+        s->state = SEG_FAILED;
+        s->rc = rc;
+        s->len = 0;
+    }
+    pthread_cond_broadcast(&g_cache_cv);
+    pthread_mutex_unlock(&g_cache_mu);
+    if (rc != 0 && again) return;
+    pthread_mutex_lock(&g_stat_mu);
+    if (rc == 0) g_articles_ok++; else g_articles_err++;
+    pthread_mutex_unlock(&g_stat_mu);
+}
+
+/* Back in the queue, through no fault of its own. */
+static void job_return(int slot) {
+    pthread_mutex_lock(&g_cache_mu);
+    g_cache[slot].state = SEG_QUEUED;
+    g_cache[slot].len = 0;
+    pthread_cond_signal(&g_job_cv);
+    pthread_cond_broadcast(&g_cache_cv);
+    pthread_mutex_unlock(&g_cache_mu);
+}
+
+/* Reads the piece that was asked for on this connection. 0: the connection is still good. */
+static int job_read(Lane *l) {
+    int slot = l->cur;
+    SegSlot *s = &g_cache[slot];
+    pthread_mutex_lock(&g_cache_mu);
+    size_t want = s->want > UN_MAX_SEG_BUF ? UN_MAX_SEG_BUF : (size_t)s->want;
+    int ok = slot_reserve(slot, want) == 0;
+    uint8_t *buf = s->data;
+    size_t cap = s->cap;
+    pthread_mutex_unlock(&g_cache_mu);
+    YencState y;
+    memset(&y, 0, sizeof(y));
+    if (!ok) {
+        un_log("no memory for a %zu byte article", want);
+        job_done(slot, -12, 0, &y, 0);
+        return -1; /* its answer is on the way: a new connection is simpler than skipping it */
+    }
+    size_t got = 0;
+    int rc = nntp_read_body_yenc(&l->p->nc, buf, cap, &got, &y, job_progress, l);
+    if (rc == 1) {
+        un_log("article checksum differs, length ok (%zu bytes)", got);
+        rc = 0;
+    }
+    if (rc == 0 && got == 0) rc = -4;
+    if (rc == 0) {
+        job_done(slot, 0, got, &y, 0);
+        return 0;
+    }
+    if (rc == -3 && cap < UN_MAX_SEG_BUF) { /* the list was wrong about its size */
+        pthread_mutex_lock(&g_cache_mu);
+        s->want = (uint64_t)cap * 2;
+        pthread_mutex_unlock(&g_cache_mu);
+        job_return(slot);
+        return 0;
+    }
+    if (rc == -3 || rc == -4 || rc == -430 || rc == -423 || rc == -420 || rc == -451) {
+        /* The server answered in full: the article is unusable, the connection is fine. */
+        un_log("article unusable rc=%d decoded=%zu", rc, got);
+        job_done(slot, rc, got, &y, 0);
+        return 0;
+    }
+    un_log("article fetch rc=%d", rc);
+    job_done(slot, rc, got, &y, 1);
+    return rc == -5 ? 0 : -1;
+}
+
+static void *seg_worker(void *arg) {
+    int me = *(int *)arg;
+    free(arg);
+    int conn = -1, cur = -1, asked = 0;
+    while (!g_stop) {
+        if (cur < 0) {
+            pthread_mutex_lock(&g_cache_mu);
+            if (me < g_workers_want) cur = job_take(0);
+            if (cur < 0 && conn < 0) {
+                g_workers_idle++;
+                pthread_cond_wait(&g_job_cv, &g_cache_mu);
+                g_workers_idle--;
+            }
+            pthread_mutex_unlock(&g_cache_mu);
+            if (cur < 0) {
+                if (conn >= 0) pool_release(conn, 1);
+                conn = -1;
+                continue;
+            }
+            asked = 0;
+        }
+        UsenetConfig cfg;
+        pthread_mutex_lock(&g_cfg_mu);
+        cfg = g_cfg;
+        pthread_mutex_unlock(&g_cfg_mu);
+        YencState none;
+        memset(&none, 0, sizeof(none));
+        if (!cfg.loaded) { job_done(cur, -10, 0, &none, 0); cur = -1; continue; }
+        if (conn < 0 && pool_acquire(&cfg, &conn) != 0) { job_return(cur); cur = -1; continue; }
+        PoolSlot *p = &g_pool[conn];
+        if (!p->alive) {
+            int rc = pool_open_slot(p, &cfg, NULL, NULL);
+            if (rc != 0) {
+                /* The server may allow fewer connections than were set: the others do the work. */
+                int others = 0;
+                pthread_mutex_lock(&g_pool_mu);
+                for (int i = 0; i < UN_MAX_CONNS; i++) others += i != conn && g_pool[i].alive;
+                pthread_mutex_unlock(&g_pool_mu);
+                pool_release(conn, 0);
+                conn = -1;
+                if (others) job_return(cur); else job_done(cur, rc, 0, &none, 1);
+                cur = -1;
+                struct timespec rest = { others ? 3 : 0, others ? 0 : 200000000L };
+                nanosleep(&rest, NULL);
+                continue;
             }
         }
-        int slot = -1;
-        uint64_t oldest = UINT64_MAX;
-        for (int i = 0; i < UN_CACHE_SLOTS; i++) {
-            if (g_cache[i].loading) continue;
-            if (!g_cache[i].valid) { slot = i; break; }
-            if (g_cache[i].last_use < oldest) { oldest = g_cache[i].last_use; slot = i; }
+        if (!asked && nntp_ask_body(&p->nc, g_cache[cur].msgid) != 0) {
+            pool_close_slot(p);
+            job_done(cur, -1, 0, &none, 1);
+            cur = -1;
+            continue;
         }
-        if (slot < 0) { pthread_cond_wait(&g_cache_cv, &g_cache_mu); continue; }
-
-        g_cache[slot].valid = 0;
-        g_cache[slot].loading = 1;
-        g_cache[slot].seg_idx = seg_idx;
-        g_cache[slot].last_use = ++g_clock;
-        snprintf(g_cache[slot].nzb_id, sizeof(g_cache[slot].nzb_id), "%s", nzb_id);
-        pthread_mutex_unlock(&g_cache_mu);
-
-        size_t got = 0;
-        YencState y;
-        int rc = fetch_into_slot(slot, msgid, hint, &got, &y);
-
-        pthread_mutex_lock(&g_cache_mu);
-        g_cache[slot].loading = 0;
-        if (rc == 0 && got > 0) {
-            g_cache[slot].valid = 1;
-            g_cache[slot].len = got;
-            g_cache[slot].file_size = y.total_size;
-            g_cache[slot].last_use = ++g_clock;
-            int crc = grow_copy(out, g_cache[slot].data, got);
-            *out_len = crc == 0 ? got : 0;
-            if (out_y) *out_y = y;
-            pthread_cond_broadcast(&g_cache_cv);
-            pthread_mutex_unlock(&g_cache_mu);
-            return crc;
+        Lane l = { p, me, cur, -1, 0 };
+        if (job_read(&l) == 0 && !l.broken) {
+            p->used_ms = now_ms();
+        } else {
+            pool_close_slot(p);
+            if (l.next >= 0) {
+                pthread_mutex_lock(&g_cache_mu);
+                g_pipe_bad++;
+                pthread_mutex_unlock(&g_cache_mu);
+                job_return(l.next);
+                l.next = -1;
+            }
         }
-        g_cache[slot].valid = 0;
-        pthread_cond_broadcast(&g_cache_cv);
-        pthread_mutex_unlock(&g_cache_mu);
-        return rc;
-retry:
-        ;
+        cur = l.next;
+        asked = cur >= 0;
     }
+    return NULL;
+}
+
+/* A place for this piece and in the queue, unless it is there. g_cache_mu held; -1 when all places are taken. */
+static int seg_queue(const char *nzb_id, size_t key, const NzbSegment *seg, uint64_t reader) {
+    int slot = slot_find(nzb_id, key);
+    if (slot >= 0) {
+        if (g_cache[slot].state == SEG_QUEUED && g_cache[slot].reader < reader) {
+            g_cache[slot].reader = reader;
+            g_cache[slot].order = ++g_order;
+        }
+        return slot;
+    }
+    uint64_t oldest = UINT64_MAX;
+    for (int i = 0; i < UN_CACHE_SLOTS; i++) {
+        const SegSlot *s = &g_cache[i];
+        if (s->waiting > 0 || s->state == SEG_QUEUED || s->state == SEG_LOADING) continue;
+        if (s->state == SEG_EMPTY) { slot = i; break; }
+        if (s->last_use < oldest) { oldest = s->last_use; slot = i; }
+    }
+    if (slot < 0) return -1;
+    SegSlot *s = &g_cache[slot];
+    s->seg_idx = key;
+    s->file_size = s->part_len = 0;
+    s->last_use = ++g_clock;
+    s->want = seg->bytes;
+    snprintf(s->nzb_id, sizeof(s->nzb_id), "%s", nzb_id);
+    snprintf(s->msgid, sizeof(s->msgid), "%s", seg->msgid);
+    slot_queue(s, reader);
+    int conns = conn_count();
+    g_workers_want = conns;
+    while (g_workers < conns) {
+        int *me = (int *)malloc(sizeof(int));
+        if (!me) break;
+        *me = g_workers;
+        if (spawn_detached(seg_worker, me) != 0) break;
+        g_workers++;
+    }
+    return slot;
+}
+
+static void prefetch_seg(const char *nzb_id, size_t key, const NzbSegment *seg) {
+    pthread_mutex_lock(&g_cache_mu);
+    (void)seg_queue(nzb_id, key, seg, ++g_reader);
+    pthread_mutex_unlock(&g_cache_mu);
+}
+
+static int prefetch_ahead(void) {
+    int n = conn_count();
+    return n < 4 ? 4 : n;
+}
+
+/* What the reader will need next. Few at first: after a jump the start counts, and the next jump may be near. */
+static void schedule_seg_prefetch(const char *nzb_id, const Volume *vols, size_t nvols, size_t vol, size_t seg, uint64_t reader, int run) {
+    int ahead = prefetch_ahead();
+    if (run >= 2) ahead *= 2;
+    uint64_t bytes = 0;
+    pthread_mutex_lock(&g_cache_mu);
+    for (int k = 0; k <= ahead && bytes < UN_AHEAD_BYTES; k++) {
+        const NzbSegment *sg = &vols[vol].file->segments[seg];
+        if (seg_queue(nzb_id, VOL_SEG(vol, seg), sg, reader) < 0) break;
+        bytes += sg->bytes;
+        if (++seg >= vols[vol].file->segment_count) {
+            if (++vol >= nvols) break;
+            seg = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_cache_mu);
+}
+
+/* The reader is gone: what nobody else waits for need not be downloaded. */
+static void reader_end(uint64_t reader) {
+    pthread_mutex_lock(&g_cache_mu);
+    for (int i = 0; i < UN_CACHE_SLOTS; i++)
+        if (g_cache[i].state == SEG_QUEUED && g_cache[i].reader == reader && g_cache[i].waiting == 0) g_cache[i].state = SEG_EMPTY;
+    pthread_cond_broadcast(&g_cache_cv);
+    pthread_mutex_unlock(&g_cache_mu);
+}
+
+#ifndef MSG_DONTWAIT
+#define MSG_DONTWAIT 0x80 /* hidden by the SDK headers under _POSIX_C_SOURCE */
+#endif
+static int client_gone(int fd) {
+    char c;
+    ssize_t n = recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
+    return n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
+}
+
+#define RC_GONE (-99)
+/* Copies the piece from `from` on: all of it when `whole`, otherwise what has arrived, at least a byte.
+ * `total` is its length once it is complete, 0 before. A piece that failed earlier gets one more chance. */
+static int seg_read(int cfd, const char *nzb_id, size_t key, const NzbSegment *seg, uint64_t reader, size_t from, int whole,
+                    GrowBuf *out, size_t *n, size_t *total, uint64_t *file_size, uint64_t *part_len) {
+    int asked = 0, rc = 0;
+    *n = *total = 0;
+    pthread_mutex_lock(&g_cache_mu);
+    for (;;) {
+        int i = slot_find(nzb_id, key);
+        if (i < 0) {
+            i = seg_queue(nzb_id, key, seg, reader);
+            asked = i >= 0;
+        }
+        SegSlot *s = i >= 0 ? &g_cache[i] : NULL;
+        if (s && s->state == SEG_FAILED) {
+            if (asked) { rc = s->rc; break; }
+            slot_queue(s, reader);
+            asked = 1;
+        }
+        if (s && (s->state == SEG_HERE || (s->state == SEG_LOADING && !whole && s->len > from))) {
+            size_t len = s->len > from ? s->len - from : 0;
+            if (len && (rc = grow_copy(out, s->data + from, len)) != 0) break;
+            *n = len;
+            if (s->state == SEG_HERE) *total = s->len;
+            if (file_size) *file_size = s->file_size;
+            if (part_len) *part_len = s->part_len;
+            s->last_use = ++g_clock;
+            break;
+        }
+        if (s) s->waiting++;
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += 250000000L;
+        if (until.tv_nsec >= 1000000000L) { until.tv_nsec -= 1000000000L; until.tv_sec++; }
+        (void)pthread_cond_timedwait(&g_cache_cv, &g_cache_mu, &until);
+        if (s) s->waiting--;
+        if (g_stop || (cfd >= 0 && client_gone(cfd))) { rc = RC_GONE; break; }
+    }
+    pthread_mutex_unlock(&g_cache_mu);
+    return rc;
+}
+
+static int get_seg_copy(const char *nzb_id, size_t key, const char *msgid, uint64_t hint,
+                        GrowBuf *out, size_t *out_len, YencState *out_y) {
+    NzbSegment seg;
+    memset(&seg, 0, sizeof(seg));
+    seg.bytes = hint;
+    snprintf(seg.msgid, sizeof(seg.msgid), "%s", msgid);
+    size_t total = 0;
+    uint64_t size = 0;
+    int rc = seg_read(-1, nzb_id, key, &seg, reader_new(), 0, 1, out, out_len, &total, &size, NULL);
+    if (out_y) { memset(out_y, 0, sizeof(*out_y)); out_y->total_size = size; }
+    return rc;
+}
+
+/* The start of a file as soon as it arrives. 1: it is a video, played as it is, and `part` and `size` are known. */
+static int seg_peek_video(const char *nzb_id, size_t key, const NzbSegment *seg, GrowBuf *wb, uint64_t *part, uint64_t *size) {
+    size_t n = 0, total = 0;
+    int rc = seg_read(-1, nzb_id, key, seg, reader_new(), 0, 0, wb, &n, &total, size, part);
+    if (rc != 0 || n < 16) return 0;
+    return *part >= n && *size >= *part && (is_direct_video_magic(wb->data, n) || memcmp(wb->data, "RIFF", 4) == 0);
+}
+
+/* The same piece under another number. */
+static void seg_rename(const char *nzb_id, size_t from, size_t to) {
+    pthread_mutex_lock(&g_cache_mu);
+    int i = slot_find(nzb_id, from);
+    if (i >= 0 && slot_find(nzb_id, to) < 0) g_cache[i].seg_idx = to;
+    pthread_mutex_unlock(&g_cache_mu);
+}
+
+/* ---------- Staying logged in ---------- */
+static void *fill_one(void *arg) {
+    int idx = *(int *)arg;
+    free(arg);
+    UsenetConfig cfg;
+    pthread_mutex_lock(&g_cfg_mu);
+    cfg = g_cfg;
+    pthread_mutex_unlock(&g_cfg_mu);
+    pool_release(idx, cfg.loaded && pool_open_slot(&g_pool[idx], &cfg, NULL, NULL) == 0);
+    return NULL;
+}
+
+/* A video is about to start: log in on every connection at the same time. */
+static void pool_fill(void) {
+    pthread_mutex_lock(&g_cfg_mu);
+    int loaded = g_cfg.loaded;
+    pthread_mutex_unlock(&g_cfg_mu);
+    int conns = conn_count();
+    for (int i = 0; loaded && i < conns; i++) {
+        pthread_mutex_lock(&g_pool_mu);
+        int take = !g_pool[i].in_use && !g_pool[i].alive;
+        if (take) g_pool[i].in_use = 1;
+        pthread_mutex_unlock(&g_pool_mu);
+        if (!take) continue;
+        int *idx = (int *)malloc(sizeof(int));
+        if (idx) *idx = i;
+        if (!idx || spawn_detached(fill_one, idx) != 0) pool_release(i, 0);
+    }
+}
+
+/* Keeps a few connections logged in while the app is open or a video plays, and lets go of the rest:
+ * the account has a limit that other devices share. */
+static void *pool_keeper(void *arg) {
+    (void)arg;
+    unsigned fails = 0;
+    while (!g_stop) {
+        pthread_mutex_lock(&g_pool_mu);
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_sec += 5;
+        (void)pthread_cond_timedwait(&g_keep_cv, &g_pool_mu, &until);
+        uint64_t now = now_ms();
+        int streams = g_streams > 0, awake = streams || now < g_warm_until, have = 0;
+        pthread_mutex_unlock(&g_pool_mu);
+        for (int i = 0; i < UN_MAX_CONNS; i++) {
+            PoolSlot *p = &g_pool[i];
+            pthread_mutex_lock(&g_pool_mu);
+            uint64_t idle = now > p->used_ms ? now - p->used_ms : 0;
+            int mine = !p->in_use && p->alive && idle > (awake ? 45000u : 20000u);
+            if (p->alive || p->in_use) have++;
+            int drop = mine && (!awake || (!streams && have > UN_KEEP_CONNS));
+            if (mine) p->in_use = 1;
+            pthread_mutex_unlock(&g_pool_mu);
+            if (!mine) continue;
+            int ok = !drop && nntp_ping(&p->nc) == 0;
+            if (!ok) have--;
+            pool_release(i, ok);
+        }
+        UsenetConfig cfg;
+        pthread_mutex_lock(&g_cfg_mu);
+        cfg = g_cfg;
+        pthread_mutex_unlock(&g_cfg_mu);
+        int keep = cfg.conns > 0 && cfg.conns < UN_KEEP_CONNS ? cfg.conns : UN_KEEP_CONNS;
+        while (awake && cfg.loaded && have < keep && !g_stop) {
+            int idx = -1;
+            pthread_mutex_lock(&g_pool_mu);
+            if (now_ms() >= g_open_after)
+                for (int i = 0; i < keep && idx < 0; i++) if (!g_pool[i].in_use && !g_pool[i].alive) idx = i;
+            if (idx >= 0) g_pool[idx].in_use = 1;
+            pthread_mutex_unlock(&g_pool_mu);
+            if (idx < 0) break;
+            int rc = pool_open_slot(&g_pool[idx], &cfg, NULL, NULL);
+            pool_release(idx, rc == 0);
+            if (rc == 0) { fails = 0; have++; continue; }
+            /* Wrong password, no network, too many logins: not again right away. */
+            if (fails < 5) fails++;
+            un_log("staying logged in failed rc=%d", rc);
+            pthread_mutex_lock(&g_pool_mu);
+            g_open_after = now_ms() + (15000u << fails);
+            pthread_mutex_unlock(&g_pool_mu);
+        }
+    }
+    return NULL;
 }
 
 /* ---------- Split sets (multi-part RAR in store mode, or plain .001 parts) ---------- */
@@ -992,6 +1282,11 @@ static int hidden_set(const char *id, const NzbDoc *doc, const NzbFile *vf, cons
         if (f->approx_total_bytes >= vf->approx_total_bytes / 10 * 9 && !nzb_is_extra_name(f->filename)) same++;
     }
 #define HEAD_KEY(k) VOL_SEG(UN_MAX_VOLS + (k), 0)
+    uint64_t part = 0, size = 0;
+    if (seg_peek_video(id, HEAD_KEY(vk), &vf->segments[0], wb, &part, &size)) {
+        seg_rename(id, HEAD_KEY(vk), 0);
+        return 0;
+    }
     int rc = get_seg_copy(id, HEAD_KEY(vk), vf->segments[0].msgid, vf->segments[0].bytes, wb, &got, NULL);
     if (rc != 0 || got < 8) return rc != 0 ? rc : -1;
     if (is_direct_video_magic(wb->data, got) || memcmp(wb->data, "RIFF", 4) == 0) return 0;
@@ -1457,6 +1752,12 @@ static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb
                 return;
             }
             cnt = (size_t)hs;
+            /* One file: its first pieces come side by side. Not sooner: the numbers of a set are not known before. */
+            pthread_mutex_lock(&g_cache_mu);
+            uint64_t early = ++g_reader;
+            for (size_t k = 0; cnt == 0 && k < 4 && k < vf->segment_count; k++)
+                (void)seg_queue(id_copy, k, &vf->segments[k], early);
+            pthread_mutex_unlock(&g_cache_mu);
         }
         Volume *v = cnt > 1 ? (Volume *)calloc(cnt, sizeof(*v)) : NULL;
         if (v) {
@@ -1486,6 +1787,25 @@ static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb
             pthread_mutex_unlock(&g_nzb_mu);
         }
         free(set);
+    }
+
+    /* A video that starts right away: no need to wait for the whole first piece. */
+    uint64_t part = 0, whole = 0;
+    if (seg_sz == 0 && seg_peek_video(id_copy, 0, &vf->segments[0], &wb, &part, &whole)) {
+        Volume all = { vf, 0, whole };
+        if (volume_whole(&all, part) != 0) {
+            free(wb.data);
+            send_json(cfd, 502, "Bad Gateway", "{\"error\":\"missing\"}");
+            return;
+        }
+        seg_sz = part;
+        total_sz = whole;
+        payload_off = 0;
+        pthread_mutex_lock(&g_nzb_mu);
+        n->seg_size_est = seg_sz;
+        n->total_size_est = total_sz;
+        n->payload_offset = 0;
+        pthread_mutex_unlock(&g_nzb_mu);
     }
 
     /* Probe seg 0 once to learn exact decoded segment size, magic, & RAR store unwrap */
@@ -1599,7 +1919,8 @@ static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb
     int64_t pos = r_start;
     size_t vi = 0;
     uint64_t vbase = 0; /* position of part vi in the video */
-    int blanks = 0;
+    int blanks = 0, run = 0;
+    uint64_t reader = reader_new(), t0 = now_ms();
     while (pos <= r_end && !g_stop) {
         while (vi < nvols && (uint64_t)pos >= vbase + vols[vi].len) vbase += vols[vi++].len;
         if (vi >= nvols) break;
@@ -1609,40 +1930,107 @@ static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb
         size_t si = (size_t)(raw_pos / seg_sz);
         size_t soff = (size_t)(raw_pos % seg_sz);
         if (si >= file->segment_count) break;
-        size_t slen = 0;
-        schedule_seg_prefetch(id_copy, vols, nvols, vi, si);
-        int rc = get_seg_copy(id_copy, VOL_SEG(vi, si), file->segments[si].msgid, file->segments[si].bytes, &wb, &slen, NULL);
-        if (rc != 0) slen = 0;
+        schedule_seg_prefetch(id_copy, vols, nvols, vi, si, reader, run);
+        if (run == 0 && r_start == 0) {
+            /* The player looks at the end next: there is the list of places to jump to. */
+            const NzbFile *lf = vols[nvols - 1].file;
+            pthread_mutex_lock(&g_cache_mu);
+            for (size_t k = lf->segment_count > 2 ? lf->segment_count - 2 : 0; k < lf->segment_count; k++)
+                (void)seg_queue(id_copy, VOL_SEG(nvols - 1, k), &lf->segments[k], reader);
+            pthread_mutex_unlock(&g_cache_mu);
+        }
+        /* The piece goes out while it arrives, up to `lim`: the end of the part or of the request. */
+        uint64_t left = vols[vi].len - in_vol;
+        if (left > (uint64_t)(r_end - pos + 1)) left = (uint64_t)(r_end - pos + 1);
+        uint64_t lim = soff + left;
+        size_t at = soff, total = 0;
+        int rc = 0, sent = 1;
+        while (at < lim && total == 0 && rc == 0 && sent) {
+            size_t n = 0;
+            rc = seg_read(cfd, id_copy, VOL_SEG(vi, si), &file->segments[si], reader, at, 0, &wb, &n, &total, NULL, NULL);
+            if (rc != 0 || n == 0) continue;
+            if (n > lim - at) n = (size_t)(lim - at);
+            if (run == 0 && at == soff)
+                un_log("stream from %lld: first bytes after %llu ms", (long long)r_start, (unsigned long long)(now_ms() - t0));
+            sent = send_all_fd(cfd, wb.data, n) == 0;
+            at += n;
+        }
+        if (!sent || rc == RC_GONE) break;
+        run++;
         int gone = rc == -430 || rc == -423 || rc == -420 || rc == -451 || rc == -4;
-        if (si + 1 < file->segment_count && slen < seg_sz && (rc == 0 || gone) && blanks < 8) {
+        if (at < lim && at < seg_sz && si + 1 < file->segment_count && (rc == 0 || gone) && blanks < 8) {
             /* A damaged piece costs a moment of the picture, not the rest of the film. */
-            un_log("stream part %zu seg %zu is damaged (rc=%d, %zu bytes of %llu, listed %llu), left blank", vi, si, rc, slen,
+            un_log("stream part %zu seg %zu is damaged (rc=%d, %zu bytes of %llu, listed %llu), left blank", vi, si, rc, at,
                    (unsigned long long)seg_sz, (unsigned long long)file->segments[si].bytes);
-            if (wb.cap < seg_sz) {
-                uint8_t *d = (uint8_t *)realloc(wb.data, seg_sz);
-                if (!d) break;
-                wb.data = d;
-                wb.cap = seg_sz;
+            static const uint8_t zero[16384];
+            uint64_t to = lim < seg_sz ? lim : seg_sz;
+            while (at < to && sent) {
+                size_t n = to - at < sizeof(zero) ? (size_t)(to - at) : sizeof(zero);
+                sent = send_all_fd(cfd, zero, n) == 0;
+                at += n;
             }
-            memset(wb.data + slen, 0, seg_sz - slen);
-            slen = seg_sz;
+            if (!sent) break;
             rc = 0;
             blanks++;
         }
-        if (rc != 0 || soff >= slen) {
-            un_log("stream part %zu seg %zu fetch failed (%zu bytes of %llu, wanted from %zu)", vi, si, slen, (unsigned long long)seg_sz, soff);
+        if (rc != 0 || at == soff) {
+            un_log("stream part %zu seg %zu fetch failed (rc=%d, %zu bytes of %llu, wanted from %zu)", vi, si, rc, at, (unsigned long long)seg_sz, soff);
             break;
         }
-        if ((uint64_t)(slen - soff) > vols[vi].len - in_vol) slen = soff + (size_t)(vols[vi].len - in_vol);
-        size_t avail = slen - soff;
-        int64_t rem = r_end - pos + 1;
-        size_t to_send = (int64_t)avail < rem ? avail : (size_t)rem;
-        if (send_all_fd(cfd, wb.data + soff, to_send) != 0) break;
-        pos += (int64_t)to_send;
-        pthread_mutex_lock(&g_stat_mu); g_bytes_served += to_send; pthread_mutex_unlock(&g_stat_mu);
+        pos += (int64_t)(at - soff);
+        pthread_mutex_lock(&g_stat_mu); g_bytes_served += at - soff; pthread_mutex_unlock(&g_stat_mu);
     }
 
+    reader_end(reader);
     free(wb.data);
+}
+
+/* ---------- One indexer's answer ---------- */
+#define UN_ASK 32
+typedef struct {
+    const IndexerCfg *ix;
+    const char *imdb;
+    const ShowInfo *show;
+    int season, ep, episode;
+    int started, got;
+    pthread_t th;
+    NzbResult out[UN_ASK];
+} IndexerAsk;
+
+static void *indexer_ask(void *arg) {
+    IndexerAsk *a = (IndexerAsk *)arg;
+    const char *base = a->ix->url, *key = a->ix->api_key, *iname = a->ix->name;
+    char query[640];
+    int got = 0;
+    NzbResult *dst = a->out;
+    int room = UN_ASK;
+    if (!a->episode) {
+        snprintf(query, sizeof(query), "t=movie&imdbid=%s", a->imdb);
+        got = newznab_search(base, key, iname, query, dst, room);
+    } else {
+        if (a->show->tvdb) {
+            snprintf(query, sizeof(query), "t=tvsearch&tvdbid=%lu&season=%d&ep=%d", a->show->tvdb, a->season, a->ep);
+            got = newznab_search(base, key, iname, query, dst, room);
+        }
+        if (got == 0 && a->show->name[0]) {
+            char q[480];
+            query_escape(a->show->name, q, sizeof(q));
+            snprintf(query, sizeof(query), "t=tvsearch&q=%s&season=%d&ep=%d", q, a->season, a->ep);
+            int n = newznab_search(base, key, iname, query, dst, room);
+            for (int k = 0; k < n; k++)
+                if (same_show(dst[k].title, a->show->name)) {
+                    if (got != k) dst[got] = dst[k];
+                    got++;
+                }
+        }
+        if (got == 0) {
+            snprintf(query, sizeof(query), "t=tvsearch&imdbid=%s&season=%d&ep=%d", a->imdb, a->season, a->ep);
+            got = newznab_search(base, key, iname, query, dst, room);
+        }
+    }
+    un_log("newznab indexer=%s tt%s s%d e%d results=%d", iname, a->imdb, a->season, a->ep, got);
+    a->got = got;
+    return NULL;
 }
 
 static void *handle_client(void *arg) {
@@ -1685,7 +2073,7 @@ static void *handle_client(void *arg) {
         return NULL;
     }
 
-    if (strcmp(target, "/health") != 0) {
+    if (strcmp(target, "/health") != 0 && strcmp(target, "/warm") != 0) {
         un_log("req %s %s", method, target);
     }
 
@@ -1719,6 +2107,17 @@ static void *handle_client(void *arg) {
             (unsigned long long)g_articles_err, (unsigned long long)g_bytes_served);
         pthread_mutex_unlock(&g_stat_mu);
         send_json(cfd, 200, "OK", json);
+        close(cfd);
+        return NULL;
+    }
+
+    /* The app is open: stay logged in for a while. */
+    if (strcmp(target, "/warm") == 0) {
+        pthread_mutex_lock(&g_pool_mu);
+        g_warm_until = now_ms() + UN_WARM_MS;
+        pthread_cond_signal(&g_keep_cv);
+        pthread_mutex_unlock(&g_pool_mu);
+        send_json(cfd, 200, "OK", "{\"ok\":true}");
         close(cfd);
         return NULL;
     }
@@ -1775,40 +2174,27 @@ static void *handle_client(void *arg) {
         memset(&show, 0, sizeof(show));
         int episode = is_series && season > 0 && ep > 0;
         if (episode) (void)show_lookup(imdb_digits, &show);
-        for (int i = 0; i < cfg.indexer_count && total_found < UN_MAX_FOUND; i++) {
-            const char *base = cfg.indexers[i].url, *key = cfg.indexers[i].api_key, *iname = cfg.indexers[i].name;
-            char query[640];
-            int got = 0;
-            NzbResult *dst = found + total_found;
-            int room = UN_MAX_FOUND - total_found;
-            if (room > 32) room = 32;
-            if (!episode) {
-                snprintf(query, sizeof(query), "t=movie&imdbid=%s", imdb_digits);
-                got = newznab_search(base, key, iname, query, dst, room);
-            } else {
-                if (show.tvdb) {
-                    snprintf(query, sizeof(query), "t=tvsearch&tvdbid=%lu&season=%d&ep=%d", show.tvdb, season, ep);
-                    got = newznab_search(base, key, iname, query, dst, room);
-                }
-                if (got == 0 && show.name[0]) {
-                    char q[480];
-                    query_escape(show.name, q, sizeof(q));
-                    snprintf(query, sizeof(query), "t=tvsearch&q=%s&season=%d&ep=%d", q, season, ep);
-                    int n = newznab_search(base, key, iname, query, dst, room);
-                    for (int k = 0; k < n; k++)
-                        if (same_show(dst[k].title, show.name)) {
-                            if (got != k) dst[got] = dst[k];
-                            got++;
-                        }
-                }
-                if (got == 0) {
-                    snprintf(query, sizeof(query), "t=tvsearch&imdbid=%s&season=%d&ep=%d", imdb_digits, season, ep);
-                    got = newznab_search(base, key, iname, query, dst, room);
-                }
-            }
-            un_log("newznab indexer=%s tt%s s%d e%d results=%d", iname, imdb_digits, season, ep, got);
-            total_found += got;
+        /* All indexers at the same time; the answers stay in the order of the settings. */
+        IndexerAsk *ask = (IndexerAsk *)calloc((size_t)cfg.indexer_count, sizeof(*ask));
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 512u * 1024u);
+        for (int i = 0; ask && i < cfg.indexer_count; i++) {
+            ask[i].ix = &cfg.indexers[i];
+            ask[i].imdb = imdb_digits;
+            ask[i].show = &show;
+            ask[i].season = season;
+            ask[i].ep = ep;
+            ask[i].episode = episode;
+            ask[i].started = i + 1 < cfg.indexer_count && pthread_create(&ask[i].th, &attr, indexer_ask, &ask[i]) == 0;
         }
+        pthread_attr_destroy(&attr);
+        for (int i = cfg.indexer_count - 1; ask && i >= 0; i--) if (!ask[i].started) (void)indexer_ask(&ask[i]);
+        for (int i = 0; ask && i < cfg.indexer_count; i++) {
+            if (ask[i].started) pthread_join(ask[i].th, NULL);
+            for (int k = 0; k < ask[i].got && total_found < UN_MAX_FOUND; k++) found[total_found++] = ask[i].out[k];
+        }
+        free(ask);
 
         /* Default sort by file size descending (largest first) */
         if (total_found > 1) {
@@ -1885,6 +2271,7 @@ static void *handle_client(void *arg) {
             close(cfd);
             return NULL;
         }
+        pool_fill(); /* logs in while the list of pieces downloads */
         size_t xlen = 0;
         char *xml = http_get_body(nzb_url, 48u * 1024u * 1024u, &xlen);
         if (!xml || xlen == 0) {
@@ -1960,6 +2347,11 @@ static void *handle_client(void *arg) {
     if (strcmp(target, "/reload") == 0 && strcmp(method, "POST") == 0) {
         pool_reset_all();
         int rc = load_config();
+        pthread_mutex_lock(&g_pool_mu);
+        g_open_after = 0;
+        g_pipe_bad = 0;
+        pthread_cond_signal(&g_keep_cv);
+        pthread_mutex_unlock(&g_pool_mu);
         send_json(cfd, rc == 0 ? 200 : 400, rc == 0 ? "OK" : "Bad Request",
                   rc == 0 ? "{\"ok\":true,\"configured\":true}" : "{\"ok\":false,\"configured\":false}");
         close(cfd);
@@ -2035,7 +2427,10 @@ static void *handle_client(void *arg) {
         pthread_mutex_lock(&g_stat_mu); g_requests++; pthread_mutex_unlock(&g_stat_mu);
         ActiveNzb *n = nzb_get(target + 8);
         if (n) {
+            pthread_mutex_lock(&g_pool_mu); g_streams++; pthread_mutex_unlock(&g_pool_mu);
+            pool_fill();
             serve_stream(cfd, method, hdr, n);
+            pthread_mutex_lock(&g_pool_mu); g_streams--; pthread_mutex_unlock(&g_pool_mu);
             nzb_put(n);
         } else {
             send_json(cfd, 404, "Not Found", "{\"error\":\"nzb id not found\"}");
@@ -2107,6 +2502,7 @@ int main(void) {
     /* The app reads this line in the file to see which version it ships. */
     un_log("NUVIO_HELPER_VERSION=" UN_VERSION ";");
 
+    (void)spawn_detached(pool_keeper, NULL);
     int fails = 0;
     while (!g_stop) {
         struct sockaddr_in ca;

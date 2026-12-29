@@ -49,6 +49,8 @@ pub enum Slot {
     Lengths,
     /// The newest version of Nuvio RS.
     Update,
+    /// Tells the Usenet helper that the app is open. No answer needed.
+    Warm,
 }
 
 pub enum Got {

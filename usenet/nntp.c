@@ -61,19 +61,33 @@ int nntp_auth(NntpClient *c, const char *user, const char *pass, int *out_code) 
     return code > 0 ? -code : -1;
 }
 
+int nntp_ask_body(NntpClient *c, const char *msgid) {
+    char cmd[320];
+    int n = snprintf(cmd, sizeof(cmd), "BODY <%s>\r\n", msgid);
+    return c->io.send_all(c->io.ctx, cmd, (size_t)n) != 0 ? -1 : 0;
+}
+
+int nntp_ping(NntpClient *c) {
+    if (c->io.send_all(c->io.ctx, "DATE\r\n", 6) != 0) return -1;
+    int code = nntp_read_response_code(c, NULL);
+    return code == 111 || code == 500 ? 0 : -1; /* 500: does not know DATE, but it is there */
+}
+
 int nntp_fetch_body_yenc(NntpClient *c, const char *msgid,
                          uint8_t *out, size_t out_cap, size_t *out_len,
                          YencState *out_yenc) {
-    char cmd[320];
-    int n = snprintf(cmd, sizeof(cmd), "BODY <%s>\r\n", msgid);
-    if (c->io.send_all(c->io.ctx, cmd, (size_t)n) != 0) return -1;
+    if (nntp_ask_body(c, msgid) != 0) return -1;
+    return nntp_read_body_yenc(c, out, out_cap, out_len, out_yenc, NULL, NULL);
+}
 
+int nntp_read_body_yenc(NntpClient *c, uint8_t *out, size_t out_cap, size_t *out_len,
+                        YencState *out_yenc, NntpProgress progress, void *ctx) {
     int code = nntp_read_response_code(c, NULL);
     if (code != 222) return code > 0 ? -code : -1;
 
     YencState st;
     yenc_init(&st);
-    size_t pos = 0;
+    size_t pos = 0, told = 0;
     int overflow = 0;
 
     char line[4096];
@@ -88,6 +102,10 @@ int nntp_fetch_body_yenc(NntpClient *c, const char *msgid,
         if (!overflow) {
             if (yenc_feed_line(&st, line, len, out, out_cap, &pos) < 0) {
                 overflow = 1;
+            }
+            if (progress && pos - told >= NNTP_PROGRESS_STEP) {
+                told = pos;
+                progress(ctx, pos, &st);
             }
         }
     }
