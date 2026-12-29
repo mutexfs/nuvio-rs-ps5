@@ -79,6 +79,7 @@ extern "C" {
     fn nuvio_gfx_init() -> c_int;
     fn nuvio_gfx_present_ui(argb_1080p: *const u32, w: c_int, h: c_int);
     fn nuvio_gfx_shutdown();
+    fn evo_agc_runtime_log_output(when: *const c_char);
 
     fn nuvio_player_open_start(url: *const c_char, user_id: c_int) -> c_int;
     fn nuvio_player_open_poll() -> c_int;
@@ -1337,10 +1338,11 @@ fn handle_action(
                 .unwrap_or_else(|| String::from("Nuvio"));
             let sub_label = match state.current_episode() {
                 Some(ep) => format!("S{:02} E{:02} · {}", ep.season, ep.episode, if ep.title.is_empty() { "Episode" } else { ep.title.as_str() }),
-                None => String::from("Feature Presentation"),
+                None => state.metas.get(state.detail_meta_idx).filter(|m| m.year > 0).map(|m| format!("{}", m.year)).unwrap_or_default(),
             };
             let title = fit_owned(&meta_name, 42);
-            let subtitle = fit_owned(&format!("{}  ·  {}", sub_label, stream.badge), 56);
+            let gap = if sub_label.is_empty() || stream.badge.is_empty() { "" } else { "  ·  " };
+            let subtitle = fit_owned(&format!("{}{}{}", sub_label, gap, stream.badge), 56);
             log_bytes(
                 fd,
                 format!(
@@ -2789,6 +2791,9 @@ fn run_interactive_ui(
         loop {
             let pass_at = nuvio_now_ms();
             // Without a controller there is no way out, so keep trying.
+            if pass == 10 * PASSES_PER_SEC {
+                evo_agc_runtime_log_output(b"in the menus\0".as_ptr() as *const c_char);
+            }
             if pad_handle < 0 && pass % PASSES_PER_SEC == 0 {
                 pad_handle = open_pad(user_id);
                 if pad_handle >= 0 {

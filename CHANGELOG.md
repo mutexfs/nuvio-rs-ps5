@@ -24,6 +24,7 @@
 - When a source does not start, the loading screen says so and which one is tried next, up to four more. This now also
   works when TorBox has no link for one.
 - Copies of whole Blu-ray discs rarely play. They are now last in the list and marked.
+- The player shows the year of a film instead of "Feature Presentation".
 - The menu on the left is shorter: Usenet and USB drive are now in Settings, Integrations.
 - Menu size and Player size in Settings, Appearance: Normal, Large and Extra large. Text stays sharp. Signing in,
   profiles and the Usenet page keep their size.
