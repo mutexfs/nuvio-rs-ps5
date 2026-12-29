@@ -48,7 +48,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define UN_VERSION      "0.8.1"
+#define UN_VERSION      "0.8.3"
 #define UN_PORT         8788
 #define UN_CONF_PATH    "/data/usenet/config.json"
 #define UN_LOG_PATH     "/data/usenet/usenet.log"
@@ -1010,8 +1010,11 @@ static int prefetch_ahead(void) {
 
 /* What the reader will need next. Few at first: after a jump the start counts, and the next jump may be near. */
 static void schedule_seg_prefetch(const char *nzb_id, const Volume *vols, size_t nvols, size_t vol, size_t seg, uint64_t reader, int run) {
+    /* All pieces share one line: the more at once, the later the first one is here. */
     int ahead = prefetch_ahead();
-    if (run >= 2) ahead *= 2;
+    if (run == 0) ahead = 2;
+    else if (run == 1) ahead = 4;
+    else if (run >= 4) ahead *= 2;
     uint64_t bytes = 0;
     pthread_mutex_lock(&g_cache_mu);
     for (int k = 0; k <= ahead && bytes < UN_AHEAD_BYTES; k++) {

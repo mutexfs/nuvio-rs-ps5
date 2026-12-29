@@ -10,6 +10,15 @@
   Logos that only exist as SVG are shown too.
 - Home shows its rows at once: they are kept from the last time and refreshed while you look at them. The add-ons were
   also asked for everything twice at each start.
+- Usenet starts sooner. Up to 4 connections stay logged in while the app is open and are let go a few minutes after it is
+  closed. All indexers are asked at once, pieces play while they still arrive, and work for a place you jumped away from
+  is dropped.
+- Usenet: the lists of pieces of the last 30 videos are kept in /data/usenet/nzb, so the same source starts sooner the
+  next time.
+- TorBox: where a video is gets remembered, so playing it again takes one question instead of three. Only numbers are
+  kept, in /data/nuvio-rs/torbox.json.
+- Going on with a video opens it at that place. Before, it was opened at the start and then jumped.
+- After a jump the nearest picture is shown at once, while the player works its way to the exact place.
 - Menu size and Player size in Settings, Appearance: Normal, Large and Extra large. Text stays sharp. Signing in,
   profiles and the Usenet page keep their size.
 - The player's title, times and track names are as big as on Android TV. They were about half of that.

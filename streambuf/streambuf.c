@@ -48,7 +48,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define SB_VERSION        "0.8.1"
+#define SB_VERSION        "0.8.2"
 #define SB_PORT           8787
 #define SB_CHUNK_SIZE     (2u * 1024u * 1024u)   /* 2 MiB aligned chunks */
 #define SB_CACHE_SLOTS    64                     /* 64 * 2 MiB = 128 MiB RAM cache */
@@ -765,6 +765,9 @@ typedef struct {
     ParsedUrl final_url;
 } MetaInfo;
 
+static void conn_free(SbConn *c);
+static void pool_put(SbConn *c, const ParsedUrl *u);
+
 static int probe_upstream(const ParsedUrl *orig, MetaInfo *meta) {
     memset(meta, 0, sizeof(*meta));
     meta->total_size = -1;
@@ -772,25 +775,29 @@ static int probe_upstream(const ParsedUrl *orig, MetaInfo *meta) {
     ParsedUrl cur = *orig;
 
     for (int hop = 0; hop <= SB_MAX_REDIRECTS; hop++) {
-        SbConn c;
-        if (conn_connect(&c, &cur) != 0) return -1;
+        SbConn *c = (SbConn *)calloc(1, sizeof(*c));
+        if (!c) return -1;
+        if (conn_connect(c, &cur) != 0) { free(c); return -1; }
 
         char req[SB_URL_MAX + 1400];
         int rlen = snprintf(req, sizeof(req),
             "HEAD %s HTTP/1.1\r\n"
             "Host: %s\r\n%s"
-            "Connection: close\r\n"
+            "Connection: keep-alive\r\n"
             "User-Agent: ps5-streambuf/%s\r\n\r\n",
             cur.path, cur.host_line, cur.login, SB_VERSION);
-        if (conn_send_all(&c, req, (size_t)rlen) != 0) { conn_close(&c); return -1; }
+        if (conn_send_all(c, req, (size_t)rlen) != 0) { conn_free(c); return -1; }
 
         char hdr[8192], left[8192];
         size_t lrem = 0;
-        if (read_http_headers_conn(&c, hdr, sizeof(hdr), left, &lrem) < 0) { conn_close(&c); return -1; }
-        conn_close(&c);
+        if (read_http_headers_conn(c, hdr, sizeof(hdr), left, &lrem) < 0) { conn_free(c); return -1; }
 
         int code = parse_status_code(hdr);
         char val[SB_URL_MAX];
+        /* The download that follows goes on with this connection. */
+        int keep = code >= 200 && code < 300 && lrem == 0 && strncmp(hdr, "HTTP/1.1", 8) == 0 &&
+                   !(get_header_val(hdr, "Connection", val, sizeof(val)) == 0 && contains_ci(val, "close"));
+        if (keep) pool_put(c, &cur); else conn_free(c);
         if (is_redirect(code) && get_header_val(hdr, "Location", val, sizeof(val)) == 0) {
             ParsedUrl next;
             if (resolve_redirect(&cur, val, &next) != 0) return -1;
@@ -1354,6 +1361,42 @@ static void schedule_locked(const ParsedUrl *u, int64_t first, int64_t total_siz
             break;
         }
     }
+}
+
+/* A player that opens a file looks at its end next: there is the list of places to jump to. */
+static void schedule_tail(const ParsedUrl *u, int64_t total_size) {
+    int64_t total = (total_size + (int64_t)SB_CHUNK_SIZE - 1) / (int64_t)SB_CHUNK_SIZE;
+    if (total < 16) return;
+    pthread_mutex_lock(&g_cache_mu);
+    FetchJob *job = cache_find(u->raw, total - 1) < 0 && cache_find(u->raw, total - 2) < 0 ? (FetchJob *)calloc(1, sizeof(*job)) : NULL;
+    for (int64_t ci = total - 2; job && ci < total; ci++) {
+        int slot = cache_evict_pick();
+        if (slot < 0) break;
+        CacheSlot *cs = &g_cache[slot];
+        cs->valid = 0;
+        cs->loading = 1;
+        cs->failed = 0;
+        cs->chunk_idx = ci;
+        cs->len = 0;
+        cs->last_use = ++g_clock;
+        snprintf(cs->url, sizeof(cs->url), "%s", u->raw);
+        job->slots[job->count++] = slot;
+    }
+    if (job && job->count == 0) { free(job); job = NULL; }
+    if (job) {
+        job->sink.at = job_at;
+        job->sink.progress = job_progress;
+        job->sink.drop = job_drop;
+        job->url = *u;
+        job->chunk_idx = total - 2;
+        job->total_size = total_size;
+        job->jump = g_jump;
+        int slots[SB_JOB_CHUNKS], count = job->count;
+        memcpy(slots, job->slots, sizeof(slots));
+        if (spawn_detached(prefetch_worker, job) != 0)
+            for (int i = 0; i < count; i++) { g_cache[slots[i]].loading = 0; g_cache[slots[i]].failed = 1; }
+    }
+    pthread_mutex_unlock(&g_cache_mu);
 }
 
 /* Copies what is there of a chunk from `coff` on, waiting for the first bytes. */
@@ -2222,6 +2265,7 @@ static void *handle_client(void *arg) {
 
     int64_t pos = r_start;
     int renewed = 0;
+    int tail = r_start == 0;
     while (pos <= r_end && !g_stop) {
         int64_t ci = pos / (int64_t)SB_CHUNK_SIZE;
         size_t coff = (size_t)(pos % (int64_t)SB_CHUNK_SIZE);
@@ -2249,6 +2293,7 @@ static void *handle_client(void *arg) {
             sb_log("chunk fetch failed idx=%lld host=%s", (long long)ci, fetch_u.host);
             break;
         }
+        if (tail) { tail = 0; schedule_tail(&fetch_u, meta.total_size); }
         int64_t remain = r_end - pos + 1;
         size_t to_send = (int64_t)clen < remain ? clen : (size_t)remain;
         if (send_all_fd(cfd, work, to_send) != 0) {
