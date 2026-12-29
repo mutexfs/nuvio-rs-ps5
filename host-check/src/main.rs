@@ -1023,6 +1023,8 @@ fn test_live_sources() {
     ] {
         assert_eq!(streams::says_disc(t, mb), want, "{}", t);
     }
+    assert!(streams::says_disc("Predestination [2014 Blu-ray disc (custom) 1080p] [USA Transfer] MVO + V", 37345));
+    assert!(!streams::says_disc("Film.2014.Blu-ray.Disc.Remux.1080p.mkv", 37345));
     let mut st = AppState::new();
     st.settings_prefer_dv = false;
     st.screen = app::Screen::Streams;

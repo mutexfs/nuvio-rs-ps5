@@ -173,7 +173,7 @@ pub fn says_disc(text: &str, size_mb: u64) -> bool {
     if has(&["remux", ".mkv", ".mp4", ".m4v", ".avi", ".ts ", "x264", "x265", "h264", "h265", "h.264", "h.265", "h 264", "h 265", "bdrip", "brrip", "web-dl", "webrip"]) {
         return false;
     }
-    if has(&["bdmv", "fullbluray", "full bluray", "full blu-ray", "full.bluray", "full.blu-ray", "complete.bluray", "complete bluray", "complete.uhd.bluray", "complete uhd bluray"])
+    if has(&["bdmv", "blu-ray disc", "bluray disc", "blu ray disc", "blu-ray.disc", "bluray.disc", "fullbluray", "full bluray", "full blu-ray", "full.bluray", "full.blu-ray", "complete.bluray", "complete bluray", "complete.uhd.bluray", "complete uhd bluray"])
         || ["bd25", "bd50", "bd66", "bd100"].iter().any(|w| has_word(text, w))
     {
         return true;
