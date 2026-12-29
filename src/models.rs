@@ -165,6 +165,8 @@ pub struct MetaItem {
     pub language: String,
     pub status: String,
     pub trailer: String,
+    /// From the saved Home rows; a new answer of the add-on replaces it.
+    pub saved: bool,
 }
 
 impl MetaItem {
@@ -205,6 +207,7 @@ impl MetaItem {
             language: String::new(),
             status: String::new(),
             trailer: String::new(),
+            saved: false,
         }
     }
 

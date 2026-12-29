@@ -349,6 +349,7 @@ fn detail_to_meta_update(state: &mut AppState, idx: usize, detail: &addons::Meta
         Some(m) => m,
         None => return,
     };
+    item.saved = false;
     if !detail.name.is_empty() {
         item.name = detail.name.clone();
     }
@@ -483,6 +484,7 @@ struct Feeds {
 }
 
 const PAGE_TIMEOUT: i64 = 15;
+const HOME_FILE_MAX: usize = 8 * 1024 * 1024;
 
 /// Downloads the manifests that are missing; Home reloads when they are in.
 /// `again`: also the ones that are there. The old one stays until a new one has arrived.
@@ -537,6 +539,13 @@ fn request_watch_meta(state: &AppState, feeds: &mut Feeds, store: &AddonStore) {
 fn reload_catalogs(fd: c_int, state: &mut AppState, feeds: &mut Feeds, store: &AddonStore) {
     sync_addon_rows(state, store);
     state.set_catalogs(feed::list_catalogs(store));
+    // What was there the last time, until the add-ons have answered.
+    if state.catalogs.iter().zip(&state.home_slots).any(|(c, r)| c.on_home && r.is_none()) {
+        let t0 = unsafe { nuvio_now_ms() };
+        let body = fs::read_file(&state.progress.beside("home"), HOME_FILE_MAX).unwrap_or_default();
+        let n = state.home_saved(&feed::rows_from_json(&body));
+        log_bytes(fd, format!("[nuvio-rs] home from the last time: rows={} in {} ms", n, unsafe { nuvio_now_ms() } - t0).as_bytes());
+    }
     for s in [Slot::Home, Slot::Discover, Slot::Search] {
         bg::cancel(s);
     }
@@ -939,6 +948,7 @@ fn pump_background(fd: c_int, state: &mut AppState, feeds: &mut Feeds, store: &m
                 feeds.home_left = feeds.home_left.saturating_sub(1);
                 if feeds.home_left == 0 {
                     log_bytes(fd, format!("[nuvio-rs] home ready: rows={} titles={}", state.home_rows.len(), state.metas.len()).as_bytes());
+                    let _ = fs::write_file_str(&state.progress.beside("home"), &state.home_to_json());
                 }
             }
             (Slot::Discover, got) if done.gen == feeds.discover => {
@@ -958,7 +968,12 @@ fn pump_background(fd: c_int, state: &mut AppState, feeds: &mut Feeds, store: &m
                 feeds.manifests_left = feeds.manifests_left.saturating_sub(1);
                 if feeds.manifests_left == 0 {
                     let _ = addons::save_addons(store, addons::ADDONS_PATH);
-                    reload_catalogs(fd, state, feeds, store);
+                    // Asking for every row again only when there is something new.
+                    if feed::list_catalogs(store) != state.catalogs {
+                        reload_catalogs(fd, state, feeds, store);
+                    } else {
+                        sync_addon_rows(state, store);
+                    }
                     if !state.progress.unresolved().is_empty() {
                         request_watch_meta(state, feeds, store);
                     }
@@ -2716,6 +2731,7 @@ fn run_interactive_ui(
     acc: &mut Account,
     feeds: &mut Feeds,
 ) {
+    let (home_t0, mut home_seen) = (unsafe { nuvio_now_ms() }, 0);
     unsafe {
         let mut pad_handle = pad;
         log_bytes(
@@ -3312,6 +3328,11 @@ fn run_interactive_ui(
             pass = pass.wrapping_add(1);
             state.anim = nuvio_now_ms() as u32;
             let home_loading = feeds.home_left > 0 || feeds.manifests_left > 0;
+            // For the log: when the first add-on row was there, and when all answers were in.
+            if home_seen < 2 && (if home_seen == 0 { state.home_rows.iter().any(|r| r.key.starts_with("addon")) } else { !home_loading }) {
+                home_seen += 1;
+                log_bytes(fd, format!("[nuvio-rs] home {} after {} ms", if home_seen == 1 { "rows shown" } else { "complete" }, nuvio_now_ms() - home_t0).as_bytes());
+            }
             if home_loading != state.home_loading {
                 state.home_loading = home_loading;
                 dirty = true;

@@ -8,6 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::addons::{AddonStore, CatalogDescriptor, MetaPreview};
+use crate::json;
 use crate::models::{self, MediaType, MetaItem};
 use crate::net;
 
@@ -168,18 +169,27 @@ fn to_meta(p: &MetaPreview, cat: &CatalogRef) -> Option<MetaItem> {
 /// catalog order and without repeats. Known titles are reused, never moved, so
 /// positions held by open screens stay valid.
 pub fn merge(metas: &mut Vec<MetaItem>, previews: &[MetaPreview], cat: &CatalogRef, max: usize) -> Vec<usize> {
+    merge_as(metas, previews, cat, max, false)
+}
+
+fn merge_as(metas: &mut Vec<MetaItem>, previews: &[MetaPreview], cat: &CatalogRef, max: usize, saved: bool) -> Vec<usize> {
     let mut out: Vec<usize> = Vec::new();
     for p in previews {
         if out.len() >= max {
             break;
         }
         let meta = match to_meta(p, cat) {
-            Some(m) => m,
+            Some(m) => MetaItem { saved, ..m },
             None => continue,
         };
         let known = metas.iter().position(|m| m.media_type == meta.media_type && m.id == meta.id);
         let idx = match known {
-            Some(i) => i,
+            Some(i) => {
+                if metas[i].saved && !meta.saved {
+                    metas[i] = meta;
+                }
+                i
+            }
             None if metas.len() < MAX_METAS => {
                 metas.push(meta);
                 metas.len() - 1
@@ -191,4 +201,62 @@ pub fn merge(metas: &mut Vec<MetaItem>, previews: &[MetaPreview], cat: &CatalogR
         }
     }
     out
+}
+
+// -- Home as it was the last time -------------------------------------------
+
+/// Titles kept of each row; the rest comes with the add-on's answer.
+const SAVED_TITLES: usize = 40;
+
+impl CatalogRef {
+    /// Tells rows apart in the file. A number, because the add-on link can hold a key.
+    pub fn tag(&self) -> String {
+        let mut h: u64 = 1469598103934665603;
+        for b in self.base.bytes().chain(*b"\n").chain(self.type_name.bytes()).chain(*b"\n").chain(self.id.bytes()) {
+            h = (h ^ b as u64).wrapping_mul(1099511628211);
+        }
+        format!("{:016x}", h)
+    }
+}
+
+pub fn rows_to_json(rows: &[(String, Vec<&MetaItem>)]) -> String {
+    let title = |m: &&MetaItem| {
+        json::object(&[
+            ("id", json::s(&m.id)),
+            ("type", json::s(if m.media_type == MediaType::Series { "series" } else { "movie" })),
+            ("name", json::s(&m.name)),
+            ("poster", json::s(&m.poster)),
+            ("background", json::s(&m.background)),
+            ("logo", json::s(&m.logo)),
+            ("description", json::s(&m.description)),
+            ("releaseInfo", json::s(&m.rating)),
+            ("imdbRating", json::s(&m.imdb_rating)),
+            ("genres", json::array(m.genres.iter().map(|g| json::s(g)).collect())),
+        ])
+    };
+    let rows = rows
+        .iter()
+        .map(|(tag, titles)| json::object(&[("row", json::s(tag)), ("metas", json::array(titles.iter().take(SAVED_TITLES).map(title).collect()))]))
+        .collect();
+    json::to_string(&json::object(&[("rows", json::array(rows))]))
+}
+
+/// Rows by tag. A damaged file gives none, and Home waits for the add-ons.
+pub fn rows_from_json(body: &[u8]) -> Vec<(String, Vec<MetaPreview>)> {
+    let v = match json::parse_bytes(body) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    v.get("rows")
+        .and_then(|r| r.as_array())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| Some((String::from(r.get("row")?.as_str()?), crate::addons::previews(r.get("metas")?))))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn merge_saved(metas: &mut Vec<MetaItem>, previews: &[MetaPreview], cat: &CatalogRef) -> Vec<usize> {
+    merge_as(metas, previews, cat, MAX_ROW, true)
 }

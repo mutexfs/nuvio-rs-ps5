@@ -8,6 +8,8 @@
   they are there at once the next time. On Home, the next posters load before you get to them.
 - Backdrops and title logos from TMDB are asked for at the size they are shown. Some were originals of up to 9 MB.
   Logos that only exist as SVG are shown too.
+- Home shows its rows at once: they are kept from the last time and refreshed while you look at them. The add-ons were
+  also asked for everything twice at each start.
 - Menu size and Player size in Settings, Appearance: Normal, Large and Extra large. Text stays sharp. Signing in,
   profiles and the Usenet page keep their size.
 - The player's title, times and track names are as big as on Android TV. They were about half of that.

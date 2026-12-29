@@ -501,6 +501,10 @@ fn parse_meta_preview(v: &Value) -> Option<MetaPreview> {
     })
 }
 
+pub fn previews(list: &Value) -> Vec<MetaPreview> {
+    list.as_array().map(|a| a.iter().filter_map(parse_meta_preview).collect()).unwrap_or_default()
+}
+
 fn parse_meta_video(v: &Value) -> Option<MetaVideo> {
     if !matches!(v, Value::Object(_)) {
         return None;

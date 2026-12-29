@@ -60,6 +60,7 @@ fn movie(
         language: String::new(),
         status: String::new(),
         trailer: String::new(),
+        saved: false,
     }
 }
 

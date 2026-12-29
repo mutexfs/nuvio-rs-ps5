@@ -402,6 +402,33 @@ fn test_feeds() {
     st.home_result(1, &previews(0, 3, "channel"));
     assert_eq!(st.home_rows.len(), 3); // nothing playable: no row
 
+    // The next start: the rows are there before any answer, new answers replace them, the focus stays on its title.
+    let file = st.home_to_json();
+    assert!(!file.contains(&list[0].base));
+    let saved = feed::rows_from_json(file.as_bytes());
+    let mut next = AppState::new();
+    next.set_catalogs(list.clone());
+    assert_eq!(next.home_saved(&saved), 2);
+    assert_eq!(next.home_rows.iter().map(|r| r.title.clone()).collect::<Vec<_>>(), st.home_rows.iter().map(|r| r.title.clone()).collect::<Vec<_>>());
+    let at = next.home_rows.iter().position(|r| r.indices.len() == 40).unwrap();
+    next.home_row = at;
+    next.home_col = 7;
+    let id = next.metas[next.home_rows[at].indices[7]].id.clone();
+    let mut fresh = previews(5, 30, "movie");
+    fresh[2].description = Some(String::from("newer"));
+    let name = fresh[2].id.clone();
+    next.home_result(mix, &fresh);
+    assert_eq!((next.home_row, next.home_col), (at, 2));
+    assert_eq!(next.metas[next.home_rows[at].indices[2]].id, id);
+    assert_eq!((name, next.metas[next.home_rows[at].indices[2]].description.as_str()), (id, "newer"));
+    // The same add-ons again: nothing disappears. One goes away: only its rows do.
+    next.set_catalogs(list.clone());
+    assert_eq!((next.home_rows.len(), next.home_col), (st.home_rows.len(), 2));
+    next.set_catalogs(list[..1].to_vec());
+    assert!(next.home_slots.len() == 1 && next.home_rows.iter().filter(|r| r.key.starts_with("addon")).count() == 1);
+    assert!(feed::rows_from_json(b"{\"rows\":[{\"row\":3},7").is_empty());
+    println!("PASS home from the last time");
+
     // Discover: first page, short pages, then the end.
     st.focus_screen(Screen::Discover);
     assert!(st.discover_dirty);

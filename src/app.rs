@@ -1430,8 +1430,18 @@ impl AppState {
 
     /// New add-on list: Home rows and Discover start over, titles stay.
     pub fn set_catalogs(&mut self, list: Vec<CatalogRef>) {
-        self.home_slots = list.iter().map(|_| None).collect();
+        // Rows of add-ons that are still there stay until their new answer.
+        let had = core::mem::take(&mut self.catalogs);
+        let mut old = core::mem::take(&mut self.home_slots);
+        self.home_slots = list
+            .iter()
+            .map(|c| {
+                let i = had.iter().position(|h| c.on_home && h.base == c.base && h.type_name == c.type_name && h.id == c.id)?;
+                Some(HomeRowData { title: c.row_title(), ..old.get_mut(i)?.take()? })
+            })
+            .collect();
         self.catalogs = list;
+        self.arrange_rows();
         self.search_rows.clear();
         self.search_pending = 0;
         self.search_submitted.clear();
@@ -1448,12 +1458,50 @@ impl AppState {
             None => return,
         };
         let indices = feed::merge(&mut self.metas, previews, &cat, feed::MAX_ROW);
-        if indices.is_empty() {
-            return;
+        let key = format!("addon:{}", cat.tag());
+        // The title under the focus stays there, wherever it is in the new row.
+        let at = self.home_rows.get(self.home_row).filter(|r| r.key == key).and_then(|r| r.indices.get(self.home_col)).copied();
+        let col = at.and_then(|m| indices.iter().position(|&i| i == m));
+        self.home_slots[slot] = if indices.is_empty() { None } else { Some(HomeRowData { key, title: cat.row_title(), indices, show_addon_name: true }) };
+        self.arrange_rows();
+        if let Some(c) = col {
+            self.home_col = c;
         }
-        let key = format!("addon:{}:{}", slot, cat.id);
-        self.home_slots[slot] = Some(HomeRowData { key, title: cat.row_title(), indices, show_addon_name: true });
+    }
 
+    /// Fills rows that have no answer yet with what they showed the last time.
+    pub fn home_saved(&mut self, rows: &[(String, Vec<MetaPreview>)]) -> usize {
+        let mut n = 0;
+        for i in 0..self.catalogs.len() {
+            if !self.catalogs[i].on_home || self.home_slots[i].is_some() {
+                continue;
+            }
+            let tag = self.catalogs[i].tag();
+            let Some((_, list)) = rows.iter().find(|(t, _)| *t == tag) else { continue };
+            let indices = feed::merge_saved(&mut self.metas, list, &self.catalogs[i]);
+            if !indices.is_empty() {
+                self.home_slots[i] = Some(HomeRowData { key: format!("addon:{}", tag), title: self.catalogs[i].row_title(), indices, show_addon_name: true });
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.arrange_rows();
+        }
+        n
+    }
+
+    /// Home for the next start.
+    pub fn home_to_json(&self) -> String {
+        let rows: Vec<(String, Vec<&MetaItem>)> = self
+            .catalogs
+            .iter()
+            .zip(&self.home_slots)
+            .filter_map(|(c, r)| Some((c.tag(), r.as_ref()?.indices.iter().filter_map(|&i| self.metas.get(i)).collect())))
+            .collect();
+        feed::rows_to_json(&rows)
+    }
+
+    fn arrange_rows(&mut self) {
         let watching = self.home_rows.iter().find(|r| r.key == "continue-watching").cloned();
         self.arrange_home(watching);
     }
