@@ -939,6 +939,9 @@ static pthread_mutex_t  g_frame_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t   g_frame_cv_ready = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t   g_frame_cv_consumed = PTHREAD_COND_INITIALIZER;
 static int              g_frame_ready = 0;
+static int              g_ready_preview = 0;  /* the picture before the place jumped to: shown at once, sets no clock */
+static volatile int     g_hold_start = 0;     /* the reader waits until the tracks and the place are chosen */
+static volatile int64_t g_seek_data_us = 0;   /* for the log: when the data of the last jump came */
 static int              g_ready_serial = 0;
 static pp_frame         g_ready_frame;
 static evo_dovi_params  g_ready_dovi;
@@ -1335,6 +1338,7 @@ static void *demux_thread_fn(void *arg) {
     int cur_serial = 1;
     int want_key = g_is_ts ? 400 : 0;
 
+    while (g_hold_start && !g_session_abort) usleep(500);
     while (!g_session_abort) {
         int do_seek = 0;
         int64_t seek_us = 0;
@@ -1379,6 +1383,7 @@ static void *demux_thread_fn(void *arg) {
                 g_v_discard_until_us = seek_us;
                 g_a_discard_until_us = seek_us;
                 g_seek_wall_us = now_us();
+                g_seek_data_us = 0;
                 reset_clocks_for_pos(seek_us);
             } else {
                 char sb[128];
@@ -1657,6 +1662,23 @@ static int map_sws_fallback_frame(AVFrame *avf, pp_frame *out) {
     return 0;
 }
 
+/* Hands a picture to the screen. g_frame_mtx held. */
+static void publish_frame(const pp_frame *frm, int serial, int preview) {
+    g_ready_frame = *frm;
+    if (frm->dovi && frm->dovi_size == sizeof(evo_dovi_params)) {
+        memcpy(&g_ready_dovi, frm->dovi, sizeof(evo_dovi_params));
+        g_ready_has_dovi = 1;
+        g_ready_frame.dovi = &g_ready_dovi;
+    } else {
+        g_ready_has_dovi = 0;
+        g_ready_frame.dovi = NULL;
+    }
+    g_ready_serial = serial;
+    g_ready_preview = preview;
+    g_frame_ready = 1;
+    pthread_cond_signal(&g_frame_cv_ready);
+}
+
 /* ---- Thread 3: Video Decode (evo_vdec: HW sceVideodec2 + SW FFmpeg/dav1d fallback) ---- */
 static void *video_thread_fn(void *arg) {
     (void)arg;
@@ -1667,9 +1689,12 @@ static void *video_thread_fn(void *arg) {
     AVRational us_tb = {1, 1000000};
     int have_pending = 0;
     int my_serial = 1;
+    int preview_serial = 0, skipped = 0;
+    int64_t preview_us = 0;
 
     while (!g_session_abort) {
         if (my_serial != g_seek_serial) {
+            skipped = 0;
             evo_vdec_flush(g_vdec);
             if (have_pending) { av_packet_unref(pkt); have_pending = 0; }
             my_serial = g_seek_serial;
@@ -1695,9 +1720,31 @@ static void *video_thread_fn(void *arg) {
             }
             if (g_v_discard_until_us >= 0 && frm.pts_us != INT64_MIN && frm.pts_us >= 0) {
                 if (frm.pts_us < g_v_discard_until_us - 40000) {
+                    skipped++;
+                    if (preview_serial == my_serial) continue;
+                    /* The first one is shown while the rest of the way is decoded. */
+                    preview_serial = my_serial;
+                    preview_us = now_us();
+                    pthread_mutex_lock(&g_frame_mtx);
+                    while (!g_session_abort && my_serial == g_seek_serial && g_frame_ready)
+                        pthread_cond_wait(&g_frame_cv_consumed, &g_frame_mtx);
+                    if (!g_session_abort && my_serial == g_seek_serial) {
+                        publish_frame(&frm, my_serial, 1);
+                        /* Decoding on would write over it. */
+                        while (!g_session_abort && my_serial == g_seek_serial && g_frame_ready)
+                            pthread_cond_wait(&g_frame_cv_consumed, &g_frame_mtx);
+                    }
+                    pthread_mutex_unlock(&g_frame_mtx);
                     continue;
                 }
                 g_v_discard_until_us = -1;
+                char jb[160];
+                int64_t from = g_seek_wall_us, data = g_seek_data_us;
+                snprintf(jb, sizeof(jb), "[engine] jump: data after %lld ms, first picture %lld ms, exact place %lld ms, %d pictures on the way",
+                         (long long)(data > from ? (data - from) / 1000 : 0),
+                         (long long)(preview_serial == my_serial ? (preview_us - from) / 1000 : (now_us() - from) / 1000),
+                         (long long)((now_us() - from) / 1000), skipped);
+                elog(jb);
             }
 
             /* Wait for GPU thread to finish previous frame before publishing new borrowed planes */
@@ -1706,18 +1753,7 @@ static void *video_thread_fn(void *arg) {
                 pthread_cond_wait(&g_frame_cv_consumed, &g_frame_mtx);
             }
             if (!g_session_abort && my_serial == g_seek_serial) {
-                g_ready_frame = frm;
-                if (frm.dovi && frm.dovi_size == sizeof(evo_dovi_params)) {
-                    memcpy(&g_ready_dovi, frm.dovi, sizeof(evo_dovi_params));
-                    g_ready_has_dovi = 1;
-                    g_ready_frame.dovi = &g_ready_dovi;
-                } else {
-                    g_ready_has_dovi = 0;
-                    g_ready_frame.dovi = NULL;
-                }
-                g_ready_serial = my_serial;
-                g_frame_ready = 1;
-                pthread_cond_signal(&g_frame_cv_ready);
+                publish_frame(&frm, my_serial, 0);
             }
             pthread_mutex_unlock(&g_frame_mtx);
             continue;
@@ -1741,6 +1777,7 @@ static void *video_thread_fn(void *arg) {
             }
             if (pr == 0) { usleep(10000); continue; }
             have_pending = 1;
+            if (g_seek_data_us == 0) g_seek_data_us = now_us();
         }
 
         int64_t pts_us = (pkt->pts != AV_NOPTS_VALUE) ? av_rescale_q(pkt->pts, vst->time_base, us_tb) : INT64_MIN;
@@ -2218,6 +2255,9 @@ int nuvio_player_state(int64_t *pos_ms, int64_t *dur_ms, int64_t *file_bytes) {
     return st;
 }
 
+/* 1 before opening: nothing is read until the tracks and the place are chosen. Then 0. */
+void nuvio_player_hold_start(int on) { g_hold_start = on; }
+
 void nuvio_player_set_buffer_mb(int mb) {
     g_buffer_mb = mb < 32 ? 32 : (mb > 128 ? 128 : mb);
 }
@@ -2671,6 +2711,7 @@ int nuvio_player_present_tick(const uint32_t *osd_argb, int osd_w, int osd_h, in
 
     pp_frame frm = g_ready_frame;
     int64_t fpts = frm.pts_us;
+    int preview = g_ready_preview;
 
     /* HDR10 for HDR and Dolby Vision films. The console cannot be asked first: its
      * output status only tells what is shown now, and that is SDR while the menus are up. */
@@ -2679,7 +2720,7 @@ int nuvio_player_present_tick(const uint32_t *osd_argb, int osd_w, int osd_h, in
                     g_hdr_allowed && !g_hdr_refused) ? 1 : 0;
 
     /* Audio-master A/V sync (wall-clock anchored during 350ms settle after open/seek) */
-    if (!g_paused && fpts != INT64_MIN && fpts >= 0) {
+    if (!preview && !g_paused && fpts != INT64_MIN && fpts >= 0) {
         int64_t now = now_us();
         int64_t master_us = -1;
         int using_audio = (g_has_audio && g_audio_clock_valid && g_v_discard_until_us < 0 &&
@@ -2751,15 +2792,15 @@ int nuvio_player_present_tick(const uint32_t *osd_argb, int osd_w, int osd_h, in
     /* The decoder's own pictures stay in place for several frames, and so does the
      * converted copy; the software decoder's do not. */
     g_last_valid = 0;
-    if (brc == 0 && (g_vdec_backend == EVO_VDEC_BACKEND_NATIVE || (g_fb_y && frm.planes[0] == g_fb_y))) {
+    if (!preview && brc == 0 && (g_vdec_backend == EVO_VDEC_BACKEND_NATIVE || (g_fb_y && frm.planes[0] == g_fb_y))) {
         g_last_frame = frm;
         if (frm.dovi) { g_last_dovi = g_ready_dovi; g_last_frame.dovi = &g_last_dovi; }
         g_last_valid = 1;
     }
-    g_presented_serial = g_ready_serial;
+    if (!preview) g_presented_serial = g_ready_serial;
     g_last_present_us = now_us();
 
-    if (fpts != INT64_MIN && fpts >= 0) {
+    if (!preview && fpts != INT64_MIN && fpts >= 0) {
         g_video_clock_us = fpts;
         if (!g_has_audio || !g_audio_clock_valid) g_last_pos_us = fpts;
     }

@@ -85,6 +85,7 @@ extern "C" {
     fn nuvio_player_open_cancel();
     fn nuvio_player_set_duration_hint(seconds: c_int);
     fn nuvio_player_state(pos_ms: *mut i64, dur_ms: *mut i64, file_bytes: *mut i64) -> c_int;
+    fn nuvio_player_hold_start(on: c_int);
     fn nuvio_player_seek_to(pos_ms: i64) -> c_int;
     fn nuvio_player_frame_ready() -> c_int;
     fn nuvio_player_ended() -> c_int;
@@ -2069,6 +2070,7 @@ unsafe fn run_playback_loop(
 
     // Opening runs beside this loop, so the screen moves and Circle works.
     let t0 = nuvio_now_ms();
+    nuvio_player_hold_start(1);
     if nuvio_player_open_start(url_z.as_ptr() as *const c_char, user_id) != 0 {
         return fail("not enough memory.");
     }
@@ -2162,6 +2164,7 @@ unsafe fn run_playback_loop(
         nuvio_player_seek_to(prefs.resume_ms);
         pos_ms = prefs.resume_ms;
     }
+    nuvio_player_hold_start(0);
 
     // Asked in the background while the video starts.
     PLAY_GEN = PLAY_GEN.wrapping_add(1);
