@@ -533,6 +533,17 @@ pub const SETTINGS_CATEGORIES: &[&str] = &[
 ];
 
 pub const VERSION: &str = "0.14.9";
+
+/// Shown once on Home after an update: the version these points are about, and at most four of them.
+pub const WHATS_NEW: (&str, &[&str]) = (
+    "0.14.9",
+    &[
+        "Subtitles and the player's text are bigger",
+        "Menu size and Player size, in Settings, Appearance",
+        "SDR only, for a TV without HDR, in Settings, Playback",
+        "The source list shows the full file name",
+    ],
+);
 pub const SYNC_NOTICE: &str = "Changes now sync to your Nuvio account. Turn it off in Settings.";
 /// How often GitHub is asked for the newest version, in seconds.
 pub const UPDATE_EVERY: i64 = 24 * 3600;
@@ -660,6 +671,8 @@ pub struct AppState {
     pub update_tick_at: i64,
     pub update_focus: usize,
     pub update_info: bool,
+    /// The box with `WHATS_NEW`, the first time a new version is opened.
+    pub whats_new: bool,
     pub update_stage: UpdateStage,
     update_action: AppAction,
     /// When the helper was asked last.
@@ -883,6 +896,7 @@ impl AppState {
             update_tick_at: 0,
             update_focus: 0,
             update_info: false,
+            whats_new: false,
             update_stage: UpdateStage::Idle,
             update_action: AppAction::None,
             update_asked: 0,
@@ -1529,7 +1543,7 @@ impl AppState {
 
     /// The Continue Watching card with the focus.
     pub fn focused_watching(&self) -> Option<&Entry> {
-        if self.screen != Screen::Home || self.sidebar_focused || self.debrid_dialog || self.update_focus > 0 || self.update_info {
+        if self.screen != Screen::Home || self.sidebar_focused || self.debrid_dialog || self.update_focus > 0 || self.update_info || self.whats_new {
             return None;
         }
         let row = self.home_rows.get(self.home_row).filter(|r| r.key == "continue-watching")?;
@@ -2251,7 +2265,7 @@ impl AppState {
     pub fn focus_mark(&self) -> u64 {
         let opt = |v: Option<usize>| v.map_or(0, |i| i + 1);
         let parts = [
-            self.screen as usize, self.update_hidden.len(), self.update_focus, self.update_info as usize, self.sidebar_focused as usize, self.sidebar_collapsed as usize, self.sidebar_idx,
+            self.screen as usize, self.update_hidden.len(), self.update_focus, self.update_info as usize, self.whats_new as usize, self.sidebar_focused as usize, self.sidebar_collapsed as usize, self.sidebar_idx,
             self.home_row, self.home_col, self.hero_idx,
             self.discover_type_filter, self.discover_genre_idx, self.discover_filter_focus as usize, self.discover_filter_idx,
             self.discover_catalog_idx, self.discover_idx, self.discover_open as usize, self.discover_option,
@@ -2284,6 +2298,10 @@ impl AppState {
             if matches!(key, NavKey::Back | NavKey::Select) {
                 self.trailer_open = false;
             }
+            return AppAction::None;
+        }
+        if self.whats_new && self.screen == Screen::Home {
+            self.whats_new = !matches!(key, NavKey::Select | NavKey::Back);
             return AppAction::None;
         }
         if self.handle_update_banner(key) {
@@ -3545,6 +3563,7 @@ impl AppState {
             ("update_latest", json::s(&self.update_latest)),
             ("update_news", json::array(self.update_news.iter().map(|r| json::s(r)).collect())),
             ("update_hidden", json::s(&self.update_hidden)),
+            ("seen_version", json::s(VERSION)),
             ("update_checked", json::num(self.update_checked as f64)),
             ("sub_size", json::s(&self.sub_preset.label())),
             ("sub_color", n(self.sub_color_idx)),
@@ -3613,6 +3632,11 @@ impl AppState {
         self.update_latest = version("update_latest");
         self.update_news = v.get("update_news").and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).take(4).map(String::from).collect()).unwrap_or_default();
         self.update_hidden = version("update_hidden");
+        // Settings from an older version: this is the first start after an update.
+        if version_of(&version("seen_version")) < version_of(VERSION) {
+            self.whats_new = true;
+            self.settings_dirty = true;
+        }
         self.update_checked = v.get("update_checked").and_then(Value::as_f64).unwrap_or(0.0) as i64;
         self.menu_sounds = num("menu_sounds").filter(|&i| i < MENU_SOUNDS.len()).unwrap_or(self.menu_sounds);
         self.seen_sign_in = flag("seen_sign_in", false);

@@ -1115,6 +1115,24 @@ fn test_live_sources() {
     assert_eq!(st.update_news, ["One"]);
     back.apply_settings_json(st.settings_to_json().as_bytes());
     assert_eq!(back.update_news, ["One"]);
+    // After an update, once: never on a first install, and not again after it was seen.
+    assert_eq!(app::WHATS_NEW.0, app::VERSION, "write what is new");
+    assert!((1..=4).contains(&app::WHATS_NEW.1.len()) && include_str!("../../CHANGELOG.md").contains(&format!("## {}\n", app::VERSION)));
+    assert!(!AppState::new().whats_new && !back.whats_new);
+    for old in [&b"{\"theme\":\"White\"}"[..], b"{\"seen_version\":\"0.14.8\"}"] {
+        let mut up = AppState::new();
+        up.apply_settings_json(old);
+        assert!(up.whats_new && up.settings_dirty);
+        up.screen = Screen::Home;
+        let at = up.home_col;
+        up.handle_key(NavKey::Right);
+        assert!(up.whats_new && up.home_col == at);
+        up.handle_key(NavKey::Select);
+        assert!(!up.whats_new && up.screen == Screen::Home);
+        let mut again = AppState::new();
+        again.apply_settings_json(up.settings_to_json().as_bytes());
+        assert!(!again.whats_new);
+    }
     // It slides in, and is reached with Up from the first row.
     for ms in 0..40 {
         st.update_tick(1000 + ms * 10);
@@ -1885,6 +1903,10 @@ fn render_previews() {
     gfx::render_app(&mut fb, &state, &mut images);
     save_png("/work/previews/detail_streams.png", &fb);
     println!("rendered /work/previews/detail_streams.png");
+    let title = core::mem::replace(&mut state.streams[0].title, String::from("The.Lord.of.the.Rings.The.Fellowship.of.the.Ring.2001.EXTENDED.2160p.UHD.BluRay.REMUX.DV.HDR10.HEVC.TrueHD.7.1.Atmos-GROUPNAME.mkv"));
+    gfx::render_app(&mut fb, &state, &mut images);
+    save_png("/work/previews/detail_streams_long.png", &fb);
+    state.streams[0].title = title;
 
     // Add-ons manager with manifest logos (Torrentio/OpenSubtitles) + fallback tiles.
     state.screen = Screen::Addons;
@@ -1954,6 +1976,10 @@ fn render_previews() {
     }
     state.update_stage = app::UpdateStage::Idle;
     (state.update_open, state.update_focus, state.update_info) = (0, 0, false);
+    state.whats_new = true;
+    gfx::render_app(&mut fb, &state, &mut images);
+    save_png("/work/previews/home_whats_new.png", &fb);
+    state.whats_new = false;
     state.update_latest.clear();
 
     // Settings (Horizon tabs + Appearance with live Netflix-style subtitle preview).
@@ -1964,6 +1990,14 @@ fn render_previews() {
     gfx::render_app(&mut fb, &state, &mut images);
     save_png("/work/previews/settings.png", &fb);
     println!("rendered /work/previews/settings.png");
+    state.settings_focus = state.settings_rows().iter().position(|r| r.title == "Subtitle size").unwrap();
+    let plain = state.sub_style;
+    for size in [100, 200] {
+        state.sub_style = plain.with_preset(subtitles::SubtitleSize(size));
+        gfx::render_app(&mut fb, &state, &mut images);
+        save_png(&format!("/work/previews/settings_subtitles_{}.png", size), &fb);
+    }
+    state.sub_style = plain;
     for (cat, focus, name) in [
         (0usize, 0usize, "account"),
         (3, 0, "playback"),

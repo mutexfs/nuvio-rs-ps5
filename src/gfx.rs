@@ -1150,6 +1150,30 @@ fn truncate_fit(text: &str, px: f32, weight: i32, max_w: usize) -> String {
     fit_text(text, px, weight, max_w)
 }
 
+/// Lines of a file name. It has no spaces, so it may also break after a dot, a dash or a bracket.
+fn wrap_name(name: &str, px: f32, max_w: usize, max_lines: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for part in name.split_inclusive(|c: char| matches!(c, ' ' | '.' | '-' | '_' | ']' | ')')) {
+        let longer = format!("{}{}", line, part);
+        if line.is_empty() || text_width_px(longer.trim_end(), px, WEIGHT_REGULAR) <= max_w {
+            line = longer;
+            continue;
+        }
+        if out.len() + 1 == max_lines {
+            // No room for the rest: the dots say so.
+            line = format!("{}\u{2026}", line.trim_end());
+            break;
+        }
+        out.push(String::from(line.trim_end()));
+        line = String::from(part);
+    }
+    if !line.is_empty() {
+        out.push(line);
+    }
+    out.iter().map(|l| truncate_fit(l.trim_end(), px, WEIGHT_REGULAR, max_w)).collect()
+}
+
 fn wrap_lines(text: &str, px: f32, weight: i32, max_w: usize, max_lines: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     if max_lines == 0 || max_w == 0 {
@@ -2740,6 +2764,17 @@ fn draw_streams(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
         ly += lh + dp(4.0);
     }
 
+    // The card has room for the start of the file name only; here is all of it.
+    if let Some(s) = state.filtered_stream_indices().get(state.stream_idx).and_then(|&i| state.streams.get(i)) {
+        let lines = wrap_name(&crate::streams::one_line(&s.title), FS_BODY_S, inner_w, 4);
+        let mut ny = lh().saturating_sub(dp(48.0) + lines.len() * LH_BODY_S);
+        text_center(fb, cx_center, ny.saturating_sub(LH_BODY_S + dp(2.0)), "Selected source", FS_BODY_S, p.text_tertiary, WEIGHT_MEDIUM);
+        for l in &lines {
+            text_center(fb, cx_center, ny, l, FS_BODY_S, p.text_secondary, WEIGHT_REGULAR);
+            ny += LH_BODY_S;
+        }
+    }
+
     // RightStreamSection: weight 0.6 = 1152px at x=768; padding 48dp all sides.
     let rx = left_w;
     let rw = lw() - rx;
@@ -3609,20 +3644,52 @@ fn draw_update_banner(fb: &mut [u32], state: &AppState, images: &ImageStore, p: 
     }
 }
 
+/// Short points with a dot in front, as lines that fit `w`.
+fn news_lines(points: &[impl AsRef<str>], w: usize) -> Vec<(bool, String)> {
+    points.iter().flat_map(|n| wrap_lines(n.as_ref(), FS_BODY_M, WEIGHT_REGULAR, w - dp(100.0), 2).into_iter().enumerate().map(|(i, l)| (i == 0, l))).collect()
+}
+
+fn draw_news(fb: &mut [u32], lines: &[(bool, String)], x: usize, mut y: usize, p: &Palette) {
+    for (first, l) in lines {
+        if *first {
+            fill_circle(fb, x + dp(3.0), y + LH_BODY_M / 2, dp(2.5), p.secondary);
+        }
+        text(fb, x + dp(16.0), y, l, FS_BODY_M, p.text_primary, WEIGHT_REGULAR);
+        y += LH_BODY_M + dp(2.0);
+    }
+}
+
+/// Once, after an update.
+fn draw_whats_new(fb: &mut [u32], p: &Palette) {
+    fill_rect_alpha(fb, 0, 0, lw(), lh(), C_BLACK, 170);
+    let w = dp(520.0);
+    let lines = news_lines(crate::app::WHATS_NEW.1, w);
+    let list_h = lines.len() * (LH_BODY_M + dp(2.0));
+    let btn_h = LH_LABEL_L + dp(20.0);
+    let h = dp(24.0) + LH_HEADLINE_M + LH_BODY_M + dp(18.0) + list_h + dp(20.0) + btn_h + dp(24.0);
+    let (x, y) = ((lw() - w) / 2, lh().saturating_sub(h) / 2);
+    fill_rounded(fb, x, y, w, h, dp(20.0), p.background_elevated);
+    stroke_rounded(fb, x, y, w, h, dp(20.0), 2, alpha(p.divider, 0xAA));
+    let cx = lw() / 2;
+    let mut ty = y + dp(24.0);
+    text_center(fb, cx, ty, "What's new", FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
+    ty += LH_HEADLINE_M;
+    text_center(fb, cx, ty, &format!("Nuvio RS v{}", crate::app::VERSION), FS_BODY_M, p.text_tertiary, WEIGHT_REGULAR);
+    ty += LH_BODY_M + dp(18.0);
+    draw_news(fb, &lines, x + dp(40.0), ty, p);
+    ty += list_h + dp(20.0);
+    let bw = text_width_px("Got it", FS_LABEL_L, WEIGHT_SEMIBOLD) + dp(56.0);
+    fill_rounded(fb, cx - bw / 2, ty, bw, btn_h, btn_h / 2, p.secondary);
+    text_center(fb, cx, ty + dp(10.0), "Got it", FS_LABEL_L, p.on_secondary, WEIGHT_SEMIBOLD);
+}
+
 /// Downloads the new version and says when to close the app. Without that: where to get it.
 fn draw_update_info(fb: &mut [u32], state: &AppState, p: &Palette) {
     fill_rect_alpha(fb, 0, 0, lw(), lh(), C_BLACK, 170);
     let failed = matches!(state.update_stage, UpdateStage::Failed(_));
     let w = dp(520.0);
     // Short lines on what is new, while it downloads.
-    let mut news: Vec<(bool, String)> = Vec::new();
-    if !failed {
-        for n in &state.update_news {
-            for (i, l) in wrap_lines(n, FS_BODY_M, WEIGHT_REGULAR, w - dp(100.0), 2).into_iter().enumerate() {
-                news.push((i == 0, l));
-            }
-        }
-    }
+    let news = if failed { Vec::new() } else { news_lines(&state.update_news, w) };
     let news_h = if news.is_empty() { 0 } else { LH_TITLE_M + news.len() * (LH_BODY_M + dp(2.0)) + dp(20.0) };
     let h = if failed { dp(396.0) } else if news_h > 0 { dp(176.0) + news_h } else { dp(196.0) };
     let (x, y) = ((lw() - w) / 2, lh().saturating_sub(h) / 2);
@@ -3636,14 +3703,8 @@ fn draw_update_info(fb: &mut [u32], state: &AppState, p: &Palette) {
         let nx = x + dp(40.0);
         text(fb, nx, ty, "What's new", FS_TITLE_S, p.text_tertiary, WEIGHT_MEDIUM);
         ty += LH_TITLE_M;
-        for (first, l) in &news {
-            if *first {
-                fill_circle(fb, nx + dp(3.0), ty + LH_BODY_M / 2, dp(2.5), p.secondary);
-            }
-            text(fb, nx + dp(16.0), ty, l, FS_BODY_M, p.text_primary, WEIGHT_REGULAR);
-            ty += LH_BODY_M + dp(2.0);
-        }
-        ty += dp(20.0);
+        draw_news(fb, &news, nx, ty, p);
+        ty += news.len() * (LH_BODY_M + dp(2.0)) + dp(20.0);
     }
     let mut line = |fb: &mut [u32], t: &str| {
         text_center(fb, cx, ty, t, FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
@@ -4120,32 +4181,39 @@ fn draw_account(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
     } else {
         let left = state.account_login.as_ref().map_or(0, |s| s.expires_at - state.now);
         let timer = left > 0 && left < 7200;
-        let info_h = dp(18.0) + LH_BODY_M + dp(10.0) + dp(32.0) + dp(6.0) + LH_BODY_S;
+        let info_h = dp(18.0) + dp(21.0) + dp(8.0) + dp(32.0) + dp(4.0) + LH_BODY_S + dp(12.0) + dp(21.0);
         // The prompt bar takes the bottom 70 px, so the 28dp gaps shrink to 16dp.
-        y = (lh() - 70 - (dp(21.0) * 2 + dp(16.0) + qr_px + info_h + dp(12.0) + dp(18.0) + dp(14.0) + LH_BODY_S + dp(16.0) + btn_total)) / 2;
-        for line in wrap_lines("Scan the QR code or enter the short code in your browser.", sp(15.0), WEIGHT_REGULAR, inner, 3) {
-            center(fb, y, &line, sp(15.0), AUTH_TEXT_2, WEIGHT_REGULAR);
-            y += dp(21.0);
-        }
-        y += dp(16.0);
+        y = (lh() - 70 - (dp(21.0) + dp(16.0) + qr_px + info_h + dp(12.0) + dp(18.0) + dp(14.0) + LH_BODY_S + dp(16.0) + btn_total)) / 2;
+        // A number in a circle, then what to do.
+        let step = |fb: &mut [u32], y: usize, n: &str, s: &str| {
+            let (d, gap) = (dp(20.0), dp(8.0));
+            let line = truncate_fit(s, sp(15.0), WEIGHT_REGULAR, inner - d - gap);
+            let x = cx - (d + gap + text_width_px(&line, sp(15.0), WEIGHT_REGULAR)) / 2;
+            fill_circle(fb, x + d / 2, y + dp(10.0), d / 2, AUTH_TEXT);
+            text_center(fb, x + d / 2, y + (dp(20.0) - LH_LABEL_L) / 2, n, FS_LABEL_L, C_BLACK, WEIGHT_SEMIBOLD);
+            text(fb, x + d + gap, y, &line, sp(15.0), AUTH_TEXT, WEIGHT_REGULAR);
+        };
+        let page = state.account_login.as_ref().map_or("nuvio.tv/link", |s| s.page.trim_start_matches("https://").trim_end_matches('/'));
+        step(fb, y, "1", &format!("Scan with your phone, or open {}", page));
+        y += dp(21.0) + dp(16.0);
         let qx = cx - qr_px / 2;
         match &state.account_login {
             Some(s) => {
                 draw_qr(fb, &s.qr_url, qx, y, qr_px);
-                let page = s.page.trim_start_matches("https://").trim_end_matches('/');
                 let mut iy = y + qr_px + dp(18.0);
-                center(fb, iy, &format!("Or go to {} and enter", page), FS_BODY_M, AUTH_TEXT_2, WEIGHT_REGULAR);
-                iy += LH_BODY_M + dp(10.0);
+                step(fb, iy, "2", "Sign in, and enter this code if asked");
+                iy += dp(21.0) + dp(8.0);
                 let code = if s.user_code.len() == 6 && s.user_code.is_ascii() {
                     format!("{}-{}", &s.user_code[..3], &s.user_code[3..])
                 } else {
                     s.user_code.clone()
                 };
                 center(fb, iy, &code, sp(24.0), AUTH_TEXT, WEIGHT_SEMIBOLD);
-                iy += dp(32.0) + dp(6.0);
+                iy += dp(32.0) + dp(4.0);
                 if timer {
                     center(fb, iy, &format!("Expires in {:02}:{:02}", left / 60, left % 60), FS_BODY_S, AUTH_TEXT_2, WEIGHT_REGULAR);
                 }
+                step(fb, iy + LH_BODY_S + dp(12.0), "3", "Approve it. Nuvio goes on by itself");
             }
             None => {
                 fill_rounded_alpha(fb, qx, y, qr_px, qr_px, dp(8.0), C_WHITE, 13);
@@ -4637,7 +4705,20 @@ fn draw_settings(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &
         .collect();
     let group_total: usize = row_hs.iter().sum::<usize>() + dp(8.0) * 2;
     let clip_top = ry;
-    let clip_bottom = iy + ih - dp(8.0);
+    let mut clip_bottom = iy + ih - dp(8.0);
+    // On the subtitle rows the bottom shows a line exactly as it looks in a film.
+    if !state.sidebar_focused && rows.get(state.settings_focus).map_or(false, |r| r.title.starts_with("Subtitle ") && cat == 1) {
+        let box_h = 184 * 100 / zoom();
+        let box_y = iy + ih - box_h;
+        fill_round_gradient(fb, pane_x, box_y, row_w, box_h, dp(16.0), 0xFF5A_7C92, 0xFF22_3442, true);
+        let line = line_height_px(state.sub_style.font_size_1080p as f32);
+        let (mid_x, mid_y) = (zp(pane_x + row_w / 2), zp(box_y + box_h / 2));
+        let size = zoom();
+        set_zoom(100);
+        subtitle_lines(fb, "This is how subtitles look", &state.sub_style, mid_x, HEIGHT - mid_y - line / 2);
+        set_zoom(size);
+        clip_bottom = box_y - dp(18.0);
+    }
     let max_h = clip_bottom.saturating_sub(clip_top);
     let focus = state.settings_focus.min(rows.len().saturating_sub(1));
     let mut scroll = 0usize;
@@ -4872,6 +4953,8 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
     } else if state.cw_menu.is_some() {
         items.push((&[Cross], "Select"));
         items.push((&[Circle], "Close"));
+    } else if state.whats_new && state.screen == Screen::Home {
+        items.push((&[Cross], "Got it"));
     } else if state.update_info {
         match state.update_stage {
             UpdateStage::Ready => items.push((&[Cross], "Close Nuvio")),
@@ -5083,7 +5166,9 @@ pub fn render_app(fb: &mut [u32], state: &AppState, images: &mut ImageStore) {
         draw_debrid_dialog(fb, state, &p);
     }
     draw_cw_menu(fb, state, &p);
-    if state.update_info {
+    if state.whats_new && state.screen == Screen::Home {
+        draw_whats_new(fb, &p);
+    } else if state.update_info {
         draw_update_info(fb, state, &p);
     }
     if state.trailer_open {
@@ -5206,11 +5291,11 @@ pub fn text_px(t: &str, px: f32) -> usize {
 pub fn render_subtitle(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, bottom_margin: usize) {
     let size = zoom();
     set_zoom(100);
-    subtitle_lines(fb, line_text, style, bottom_margin);
+    subtitle_lines(fb, line_text, style, WIDTH / 2, bottom_margin);
     set_zoom(size);
 }
 
-fn subtitle_lines(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, bottom_margin: usize) {
+fn subtitle_lines(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, cx: usize, bottom_margin: usize) {
     let px = if style.font_size_1080p > 0 {
         style.font_size_1080p as f32
     } else {
@@ -5226,7 +5311,7 @@ fn subtitle_lines(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, bottom
     let mut ty = HEIGHT.saturating_sub(bottom_margin + lh * lines.len());
     for line in &lines {
         let tw = text_width_px(line, px, WEIGHT_SEMIBOLD);
-        let tx = (lw().saturating_sub(tw)) / 2;
+        let tx = cx.saturating_sub(tw / 2);
         if style.bg_box_opacity > 0 {
             let a = style.bg_box_opacity;
             ov_rounded(fb, tx.saturating_sub(16), ty.saturating_sub(2), tw + 32, lh + 2, 8, (a as u32) << 24);
