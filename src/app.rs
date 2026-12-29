@@ -1,6 +1,6 @@
 //! Nuvio Android TV navigation state machine for nuvio-rs (#![no_std]).
 //! Mirrors the TV app's routes and controller behavior:
-//! Root rail: Home, Discover, Search, Add-ons, Usenet, USB drive, Settings.
+//! Root rail: Home, Discover, Search, Library, Add-ons, Settings.
 //! Detail (MetaDetails) -> Streams (StreamScreen) -> Player.
 
 use alloc::format;
@@ -44,20 +44,16 @@ pub enum SidebarItem {
     Search = 2,
     Library = 3,
     Addons = 4,
-    Usenet = 5,
-    Files = 6,
-    Settings = 7,
+    Settings = 5,
 }
 
 impl SidebarItem {
-    pub const ALL: [SidebarItem; 8] = [
+    pub const ALL: [SidebarItem; 6] = [
         SidebarItem::Home,
         SidebarItem::Discover,
         SidebarItem::Search,
         SidebarItem::Library,
         SidebarItem::Addons,
-        SidebarItem::Usenet,
-        SidebarItem::Files,
         SidebarItem::Settings,
     ];
 
@@ -68,8 +64,6 @@ impl SidebarItem {
             SidebarItem::Search => "Search",
             SidebarItem::Library => "Library",
             SidebarItem::Addons => "Add-ons",
-            SidebarItem::Usenet => "Usenet",
-            SidebarItem::Files => "USB drive",
             SidebarItem::Settings => "Settings",
         }
     }
@@ -81,8 +75,6 @@ impl SidebarItem {
             SidebarItem::Search => "S",
             SidebarItem::Library => "L",
             SidebarItem::Addons => "A",
-            SidebarItem::Usenet => "U",
-            SidebarItem::Files => "F",
             SidebarItem::Settings => "G",
         }
     }
@@ -94,8 +86,6 @@ impl SidebarItem {
             SidebarItem::Search => Screen::Search,
             SidebarItem::Library => Screen::Library,
             SidebarItem::Addons => Screen::Addons,
-            SidebarItem::Usenet => Screen::UsenetSetup,
-            SidebarItem::Files => Screen::Files,
             SidebarItem::Settings => Screen::Settings,
         }
     }
@@ -107,9 +97,7 @@ impl SidebarItem {
             Screen::Search => 2,
             Screen::Library => 3,
             Screen::Addons => 4,
-            Screen::UsenetSetup => 5,
-            Screen::Files => 6,
-            Screen::Settings | Screen::Account => 7,
+            Screen::Settings | Screen::Account | Screen::UsenetSetup | Screen::Files => 5,
             Screen::Detail | Screen::Streams => 0,
         }
     }
@@ -317,6 +305,7 @@ pub enum SettingId {
     TorBox,
     ResolveLinks,
     OpenUsenet,
+    OpenFiles,
     OpenAddons,
     Account,
     SyncNow,
@@ -2454,7 +2443,13 @@ impl AppState {
         self.account_error = false;
         self.account_picking = false;
         self.account_confirm = false;
+        self.back_to_settings();
+    }
+
+    /// From a page that Settings opened: the same row has the focus again.
+    fn back_to_settings(&mut self) {
         self.screen = Screen::Settings;
+        self.sidebar_focused = false;
         self.sidebar_idx = SidebarItem::screen_index(Screen::Settings);
     }
 
@@ -3322,10 +3317,10 @@ impl AppState {
             NavKey::TracksShortcut if on_dir == Some(false) => return AppAction::PlayFile(f.idx, true),
             NavKey::Back => {
                 if !f.leave() {
-                    self.open_sidebar(6);
+                    self.back_to_settings();
                 }
             }
-            NavKey::Left => self.open_sidebar(6),
+            NavKey::Left => self.back_to_settings(),
             NavKey::SearchShortcut => self.focus_screen(Screen::Search),
             _ => {}
         }
@@ -3335,7 +3330,7 @@ impl AppState {
     fn handle_usenet(&mut self, key: NavKey) -> AppAction {
         match key {
             NavKey::Left | NavKey::Back => {
-                self.open_sidebar(5);
+                self.back_to_settings();
             }
             NavKey::Up => self.usenet_focus = self.usenet_focus.saturating_sub(1),
             NavKey::Down => self.usenet_focus = (self.usenet_focus + 1).min(6),
@@ -3406,7 +3401,7 @@ impl AppState {
             3 => alloc::vec![
                 row(Id::Sort, Choice, "Default stream sort", "Order of the source list", String::from(self.sort_order.label())),
                 row(Id::PreferDv, Toggle(self.settings_prefer_dv), "Prefer Dolby Vision", "List Dolby Vision sources first", none()),
-                row(Id::Hdr, Choice, "Picture output", "For a TV without HDR choose SDR only. HDR films are then converted", String::from(if self.settings_hdr { "HDR" } else { "SDR only" })),
+                row(Id::Hdr, Choice, "Picture output", if self.settings_hdr { "For a TV without HDR choose SDR only. HDR films are then converted" } else { "Menus are SDR too. TV still in HDR? Set the PS5's own HDR to On When Supported" }, String::from(if self.settings_hdr { "HDR" } else { "SDR only" })),
                 row(Id::HdrPeak, Choice, "TV brightness", "Fits bright scenes to what your TV can show, per scene with Dolby Vision. Auto leaves it to the TV", match HDR_PEAKS[self.hdr_peak % HDR_PEAKS.len()] {
                     0 => String::from("Auto"),
                     n => format!("{} nits", n),
@@ -3436,6 +3431,7 @@ impl AppState {
                 row(Id::TorBox, Action, "TorBox", "Play cached torrent sources from your add-ons", String::from(if self.debrid_connected { "Connected" } else { "Not connected" })),
                 row(Id::ResolveLinks, Toggle(self.debrid_resolve), "Resolve playable links", "Ask TorBox for a link when a source needs it. May add the item to TorBox", none()),
                 row(Id::OpenUsenet, Action, "Usenet streaming", "Provider, indexers and connection test", none()),
+                row(Id::OpenFiles, Action, "USB drive", "Play films from a drive in exFAT or FAT32 format", none()),
                 row(Id::OpenAddons, Action, "Add-ons", "Manage Stremio add-ons and catalogs", none()),
             ],
             6 => alloc::vec![
@@ -3505,7 +3501,7 @@ impl AppState {
                     self.adjust_slider(r.id, key == NavKey::Right);
                 }
             }
-            NavKey::Left | NavKey::Back => self.open_sidebar(7),
+            NavKey::Left | NavKey::Back => self.open_sidebar(5),
             NavKey::Up => self.settings_focus = self.settings_focus.saturating_sub(1),
             NavKey::Down => {
                 let max = self.settings_rows().len().saturating_sub(1);
@@ -3587,6 +3583,10 @@ impl AppState {
             SettingId::SyncNow => return if self.account_busy { AppAction::None } else { AppAction::AccountSync },
             SettingId::OpenUsenet => {
                 self.focus_screen(Screen::UsenetSetup);
+                return AppAction::None;
+            }
+            SettingId::OpenFiles => {
+                self.focus_screen(Screen::Files);
                 return AppAction::None;
             }
             SettingId::OpenAddons => {

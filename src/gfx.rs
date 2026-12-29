@@ -1547,7 +1547,7 @@ fn draw_sidebar(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
         text(fb, rx + 14, sy, "Usenet :8788", FS_LABEL_S, p.text_tertiary, WEIGHT_MEDIUM);
     }
 
-    // Menu Column: items of 52dp, centered vertically + 28dp offset. More than on the TV, so a little closer.
+    // Menu Column: items of 52dp, centered vertically + 28dp offset.
     let gap = dp(6.0);
     let n = SidebarItem::ALL.len();
     let top = dp(84.0); // below the logo
@@ -1559,7 +1559,7 @@ fn draw_sidebar(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
     let y0 = (pad + inner_h.saturating_sub(total) / 2 + dp(26.0)).min(lh().saturating_sub(total + dp(26.0)));
     for (i, item) in SidebarItem::ALL.iter().enumerate() {
         let iy = y0 + i * (item_h + gap);
-        let active = item.screen() == state.screen;
+        let active = i == SidebarItem::screen_index(state.screen);
         let focused = state.sidebar_focused && state.sidebar_idx == i;
         let bg = if focused {
             Some(p.focus_background)
@@ -1586,11 +1586,11 @@ fn draw_sidebar(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
         let icon_size = dp(22.0);
         let ix0 = item_x + dp(13.0);
         let iy0 = iy + (item_h.saturating_sub(icon_size)) / 2;
-        let icon_key = ["asset:icon_home", "asset:icon_discover", "asset:icon_search", "asset:icon_library", "asset:icon_addons", "asset:icon_usenet", "asset:icon_files", "asset:icon_settings"][i.min(7)];
+        let icon_key = ["asset:icon_home", "asset:icon_discover", "asset:icon_search", "asset:icon_library", "asset:icon_addons", "asset:icon_settings"][i.min(5)];
         if !icon_art(fb, images, icon_key, ix0, iy0, icon_size, icon_tint) {
             let ix = ix0 + icon_size / 2;
             let iy_c = iy + item_h / 2;
-            draw_icon(fb, i, ix, iy_c, icon_size, icon_tint);
+            draw_icon(fb, if i == 5 { 7 } else { i }, ix, iy_c, icon_size, icon_tint);
         }
         if expanded {
             let label = item.label();
@@ -4660,7 +4660,7 @@ fn draw_settings(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &
         2 => ("Layout", "Home layout, poster cards and navigation"),
         3 => ("Playback", "Source order, autoplay, subtitles and audio"),
         4 => ("Network", "Connections and buffering. Changes apply to the next video"),
-        5 => ("Integrations", "TorBox, Usenet and add-ons"),
+        5 => ("Integrations", "TorBox, Usenet, USB drive and add-ons"),
         6 => ("Advanced", "Cache and diagnostics"),
         _ => ("About", "Nuvio RS on PlayStation 5"),
     };
@@ -5095,13 +5095,12 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
 // ---------------------------------------------------------------------------
 
 const WORDMARK_PNG: &[u8] = include_bytes!("../pkg/assets/app_logo_wordmark.png");
-const ICON_ASSETS: [(&str, &[u8]); 10] = [
+const ICON_ASSETS: [(&str, &[u8]); 9] = [
     ("asset:icon_home", include_bytes!("../pkg/assets/icons/icon_home.png")),
     ("asset:icon_discover", include_bytes!("../pkg/assets/icons/icon_discover.png")),
     ("asset:icon_search", include_bytes!("../pkg/assets/icons/icon_search.png")),
     ("asset:icon_library", include_bytes!("../pkg/assets/icons/icon_library.png")),
     ("asset:icon_addons", include_bytes!("../pkg/assets/icons/icon_addons.png")),
-    ("asset:icon_usenet", include_bytes!("../pkg/assets/icons/icon_usenet.png")),
     ("asset:icon_files", include_bytes!("../pkg/assets/icons/icon_files.png")),
     ("asset:icon_settings", include_bytes!("../pkg/assets/icons/icon_settings.png")),
     ("asset:icon_update", include_bytes!("../pkg/assets/icons/icon_update.png")),

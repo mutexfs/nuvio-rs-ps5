@@ -21,6 +21,7 @@
 - After a jump the nearest picture is shown at once, while the player works its way to the exact place.
 - Some 4K films stood still after a jump, or partway through, while the sound went on or waited. The decoder was given old
   settings from the start of the file instead of the film's own.
+- The menu on the left is shorter: Usenet and USB drive are now in Settings, Integrations.
 - Menu size and Player size in Settings, Appearance: Normal, Large and Extra large. Text stays sharp. Signing in,
   profiles and the Usenet page keep their size.
 - The player's title, times and track names are as big as on Android TV. They were about half of that.

@@ -46,7 +46,7 @@ SOUND (Settings, Playback, "Sound output")
 
 FILMS FROM A USB DRIVE
 - Use a drive in exFAT or FAT32 format. The PS5 cannot read NTFS.
-- In Nuvio: Circle, then USB drive. Open a folder with Cross and pick a film.
+- In Nuvio: Settings, Integrations, USB drive. Open a folder with Cross and pick a film.
 - Nuvio remembers where you stopped. Square starts a film from the beginning.
 - Subtitle files with the same name as the film, in the same folder, are found.
 

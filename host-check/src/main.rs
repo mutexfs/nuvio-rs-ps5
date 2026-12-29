@@ -1411,7 +1411,14 @@ fn run_tests() {
     st.handle_key(NavKey::Down);
     assert_eq!(st.handle_key(NavKey::TracksShortcut), AppAction::RemoveAddon(1));
     st.handle_key(NavKey::Back);
-    st.handle_key(NavKey::Down); // Usenet
+    st.handle_key(NavKey::Down); // Settings
+    assert_eq!(st.sidebar_idx + 1, app::SidebarItem::ALL.len());
+    st.handle_key(NavKey::Select);
+    assert_eq!(st.screen, Screen::Settings);
+    // Usenet and films on a drive are opened from Integrations, and lead back to their row.
+    let row = |st: &AppState, id: app::SettingId| st.settings_rows().iter().position(|r| r.id == id).unwrap();
+    for _ in 0..5 { st.handle_key(NavKey::NextPage); }
+    st.settings_focus = row(&st, app::SettingId::OpenUsenet);
     st.handle_key(NavKey::Select);
     assert_eq!(st.screen, Screen::UsenetSetup);
     st.handle_key(NavKey::Down);
@@ -1421,14 +1428,14 @@ fn run_tests() {
     st.handle_key(NavKey::Down); // Probe row
     assert_eq!(st.handle_key(NavKey::Select), AppAction::ProbeUsenet);
     st.handle_key(NavKey::Back);
+    assert!(st.screen == Screen::Settings && !st.sidebar_focused && st.settings_focus == row(&st, app::SettingId::OpenUsenet));
     st.handle_key(NavKey::Down); // USB drive
     st.handle_key(NavKey::Select);
     assert_eq!(st.screen, Screen::Files);
     test_files(&mut st);
     st.handle_key(NavKey::Back);
-    st.handle_key(NavKey::Down); // Settings
-    st.handle_key(NavKey::Select);
-    assert_eq!(st.screen, Screen::Settings);
+    assert!(st.screen == Screen::Settings && st.settings_focus == row(&st, app::SettingId::OpenFiles));
+    for _ in 0..5 { st.handle_key(NavKey::PrevPage); }
     assert_eq!(st.settings_category, 0);
     st.handle_key(NavKey::NextPage); // Account -> Appearance
     // Row 0: App Theme cycle.
@@ -2042,7 +2049,7 @@ fn render_previews() {
     state.files.open("");
     state.files.result(Ok(files::Listing { more: false, items: Vec::new() }));
     state.sidebar_focused = true;
-    state.sidebar_idx = 6;
+    state.sidebar_idx = 5;
     gfx::render_app(&mut fb, &state, &mut images);
     save_png("/work/previews/files_none.png", &fb);
     state.sidebar_focused = false;
