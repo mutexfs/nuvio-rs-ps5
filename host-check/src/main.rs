@@ -1672,6 +1672,20 @@ fn run_tests() {
     assert_eq!(pick("", Some(1), None), Some(1));
     assert_eq!(pick("", Some(2), None), None);
     assert_eq!(pick("", None, None), Some(3));
+    // What TorBox answered is remembered for this account only, without names or the token.
+    let mut known = debrid::Known::parse(b"", "SECRET");
+    let key = debrid::known_key(&t, Some((1, 2)));
+    assert!(key != debrid::known_key(&t, Some((1, 3))) && known.find(&key).is_none());
+    known.set(&key, Some((5, 7)));
+    for i in 0..250 { known.set(&format!("k{}", i), Some((i, 0))); }
+    assert!(known.items.len() == 200 && known.find(&key).is_none());
+    known.set(&key, Some((5, 8)));
+    let file = known.to_json();
+    assert!(!file.contains("SECRET") && !file.contains("Show"));
+    assert_eq!(debrid::Known::parse(file.as_bytes(), "SECRET").find(&key), Some((5, 8)));
+    assert_eq!(debrid::Known::parse(file.as_bytes(), "OTHER").find(&key), None);
+    known.set(&key, None);
+    assert_eq!(known.find(&key), None);
     let auth = debrid::parse_device_auth(br#"{"success":true,"data":{"device_code":"D","code":"123456","verification_url":"https://torbox.app/device","interval":5}}"#).unwrap();
     assert_eq!((auth.user_code.as_str(), auth.url.as_str()), ("123456", "https://torbox.app/device"));
     assert_eq!(debrid::parse_token_result(200, br#"{"success":true,"data":{"access_token":"T"}}"#), debrid::TokenResult::Authorized(String::from("T")));

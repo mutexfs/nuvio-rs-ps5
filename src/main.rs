@@ -1352,7 +1352,10 @@ fn handle_action(
                 None => Ok(stream.url.clone()),
                 Some(t) => {
                     let episode = state.current_episode().map(|e| (e.season, e.episode));
-                    debrid::resolve(dcfg, t, episode)
+                    let t0 = unsafe { nuvio_now_ms() };
+                    let link = debrid::resolve(dcfg, t, episode);
+                    log_bytes(fd, format!("[nuvio-rs] torbox link after {} ms", unsafe { nuvio_now_ms() } - t0).as_bytes());
+                    link
                 }
             };
             let url = match direct {
@@ -3154,6 +3157,12 @@ fn run_interactive_ui(
                                 }
                                 if !r.error.is_empty() {
                                     state.toast = r.error.clone();
+                                    if r.pos_ms == 0 && file_from.is_none() {
+                                        let at = state.filtered_stream_indices().get(state.stream_idx).copied();
+                                        if let Some(t) = at.and_then(|i| state.streams.get(i)).and_then(|s| s.torrent.as_ref()) {
+                                            debrid::forget(dcfg, t, state.current_episode().map(|e| (e.season, e.episode)));
+                                        }
+                                    }
                                     // Nothing was shown: put the focus on the next source.
                                     if r.pos_ms == 0 && file_from.is_none() && state.stream_idx + 1 < state.filtered_stream_indices().len() {
                                         state.stream_idx += 1;

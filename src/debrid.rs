@@ -423,12 +423,119 @@ pub fn magnet(t: &TorrentRef) -> String {
     out
 }
 
+const KNOWN_PATH: &str = "/data/nuvio-rs/torbox.json";
+const KNOWN_MAX: usize = 200;
+
+/// Where TorBox has the videos played before, so the next time one question is enough instead of three.
+/// Only numbers are kept: no names, links or token.
+#[derive(Default)]
+pub struct Known {
+    /// Which account.
+    pub who: String,
+    /// What was played, the torrent and the file in it. The newest is last.
+    pub items: Vec<(String, u64, u64)>,
+}
+
+fn short_hash(parts: &[&str]) -> String {
+    let mut h: u64 = 1469598103934665603;
+    for b in parts.iter().flat_map(|p| p.bytes().chain(*b"|")) {
+        h = (h ^ b as u64).wrapping_mul(1099511628211);
+    }
+    format!("{:016x}", h)
+}
+
+pub fn known_key(t: &TorrentRef, episode: Option<(u16, u16)>) -> String {
+    let (s, e) = episode.unwrap_or((0, 0));
+    short_hash(&[&t.info_hash.to_ascii_lowercase(), &t.filename, &format!("{:?} {} {}", t.file_idx, s, e)])
+}
+
+impl Known {
+    /// Another account knows nothing yet.
+    pub fn parse(body: &[u8], token: &str) -> Self {
+        let who = short_hash(&["torbox", token]);
+        let v = json::parse_bytes(body).ok();
+        let items = v
+            .as_ref()
+            .filter(|v| v.get("who").and_then(Value::as_str) == Some(who.as_str()))
+            .and_then(|v| v.get("items"))
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|i| Some((String::from(i.get("key")?.as_str()?), i.get("torrent")?.as_u64()?, i.get("file")?.as_u64()?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self { who, items }
+    }
+
+    pub fn find(&self, key: &str) -> Option<(u64, u64)> {
+        self.items.iter().find(|i| i.0 == key).map(|i| (i.1, i.2))
+    }
+
+    pub fn set(&mut self, key: &str, at: Option<(u64, u64)>) {
+        self.items.retain(|i| i.0 != key);
+        if let Some((torrent, file)) = at {
+            self.items.push((String::from(key), torrent, file));
+        }
+        let extra = self.items.len().saturating_sub(KNOWN_MAX);
+        self.items.drain(..extra);
+    }
+
+    pub fn to_json(&self) -> String {
+        let items = self
+            .items
+            .iter()
+            .map(|i| json::object(&[("key", json::s(&i.0)), ("torrent", json::num(i.1 as f64)), ("file", json::num(i.2 as f64))]))
+            .collect();
+        json::to_string(&json::object(&[("who", json::s(&self.who)), ("items", json::array(items))]))
+    }
+
+    fn load(token: &str) -> Self {
+        Self::parse(&crate::fs::read_file(KNOWN_PATH, 256 * 1024).unwrap_or_default(), token)
+    }
+
+    fn save(&self) {
+        let _ = crate::fs::write_file_str(KNOWN_PATH, &self.to_json());
+    }
+}
+
+/// The video did not play: ask everything again the next time.
+pub fn forget(cfg: &DebridConfig, t: &TorrentRef, episode: Option<(u16, u16)>) {
+    let key = known_key(t, episode);
+    let mut known = Known::load(&cfg.torbox_token);
+    if known.find(&key).is_some() {
+        known.set(&key, None);
+        known.save();
+    }
+}
+
+fn request_link(token: &str, torrent: u64, file: u64) -> Option<String> {
+    let url = format!(
+        "{}/torrents/requestdl?token={}&torrent_id={}&file_id={}&zip_link=false&redirect=false&append_name=false",
+        API,
+        net::percent_encode(token),
+        torrent,
+        file
+    );
+    let r = api("GET", &url, Some(token), None, &[], 20).filter(|r| r.ok())?;
+    match envelope_data(&r.body) {
+        Some(Value::String(link)) if link.starts_with("https://") || link.starts_with("http://") => Some(link),
+        _ => None,
+    }
+}
+
 /// Turns a torrent into a playable link. `Err` carries a message for the screen.
 pub fn resolve(cfg: &DebridConfig, t: &TorrentRef, episode: Option<(u16, u16)>) -> Result<String, &'static str> {
     const GONE: &str = "TorBox could not open this source. Try another one.";
     let token = cfg.torbox_token.as_str();
     if token.is_empty() {
         return Err("Connect TorBox in Settings first");
+    }
+
+    let key = known_key(t, episode);
+    let mut known = Known::load(token);
+    if let Some(link) = known.find(&key).and_then(|(torrent, file)| request_link(token, torrent, file)) {
+        return Ok(link);
     }
 
     const BOUNDARY: &str = "----NuvioFormBoundary7d91c4";
@@ -459,16 +566,8 @@ pub fn resolve(cfg: &DebridConfig, t: &TorrentRef, episode: Option<(u16, u16)>) 
     let file = select_file(&files, &t.filename, t.file_idx, episode)
         .ok_or("No matching video file in this source. Try another one.")?;
 
-    let url = format!(
-        "{}/torrents/requestdl?token={}&torrent_id={}&file_id={}&zip_link=false&redirect=false&append_name=false",
-        API,
-        net::percent_encode(token),
-        id,
-        file.id
-    );
-    let r = api("GET", &url, Some(token), None, &[], 20).filter(|r| r.ok()).ok_or(GONE)?;
-    match envelope_data(&r.body) {
-        Some(Value::String(link)) if link.starts_with("https://") || link.starts_with("http://") => Ok(link),
-        _ => Err(GONE),
-    }
+    let link = request_link(token, id, file.id as u64).ok_or(GONE)?;
+    known.set(&key, Some((id, file.id as u64)));
+    known.save();
+    Ok(link)
 }
