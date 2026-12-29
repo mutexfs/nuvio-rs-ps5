@@ -48,7 +48,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define SB_VERSION        "0.8.2"
+#define SB_VERSION        "0.8.3"
 #define SB_PORT           8787
 #define SB_CHUNK_SIZE     (2u * 1024u * 1024u)   /* 2 MiB aligned chunks */
 #define SB_CACHE_SLOTS    64                     /* 64 * 2 MiB = 128 MiB RAM cache */
@@ -2063,6 +2063,11 @@ static void *handle_client(void *arg) {
         pthread_mutex_unlock(&g_stat_mu);
         send_json(cfd, 200, "OK", body);
         close(cfd);
+        return NULL;
+    }
+
+    if (strcmp(target, "/output") == 0) {
+        handle_output(cfd, method, query);
         return NULL;
     }
 

@@ -6,6 +6,9 @@
  *   GET  /update
  *        {"state":"download","percent":40,"version":"0.14.8","error":""}
  *
+ *   POST /output?hdr=0
+ *        Tells the console, from the next start on, that the app has no HDR. {"was":true}
+ *
  * A release has two files: the zip, and <zip>.sig, which names the version, the
  * size and the SHA-256 of the zip and is signed. Nothing is unpacked before that
  * signature and the hash are right, and an older version is refused. */
@@ -430,12 +433,71 @@ static int up_copy(const char *from, const char *to) {
     return bad ? -1 : 0;
 }
 
+/* The console sends HDR for as long as an app is open that says it can do HDR, the
+ * menus too. That is one bit of a number in param.json, read when the app starts.
+ * want: 1 or 0, or -1 to only look. Returns what it was, or -1. */
+#define UP_HDR_BIT 0x20000000ul
+static int up_hdr(const char *app, int want) {
+    char path[600], fresh[610], *b = NULL, *out = NULL;
+    struct stat st;
+    int was = -1;
+    snprintf(path, sizeof(path), "%s/sce_sys/param.json", app);
+    snprintf(fresh, sizeof(fresh), "%s.new", path);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    if (fstat(fd, &st) == 0 && st.st_size > 0 && st.st_size < 65536 && (b = (char *)malloc((size_t)st.st_size + 1)) != NULL &&
+        read(fd, b, (size_t)st.st_size) == (ssize_t)st.st_size) {
+        b[st.st_size] = 0;
+        static const char key[] = "\"attribute\"";
+        char *p = strstr(b, key), *end = NULL;
+        if (p && strlen(b) == (size_t)st.st_size) {
+            p += sizeof(key) - 1;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p == ':') p++; else p = NULL;
+            while (p && (*p == ' ' || *p == '\t')) p++;
+        }
+        unsigned long v = p && *p >= '0' && *p <= '9' ? strtoul(p, &end, 10) : 0;
+        if (end && v <= 0xfffffffful) {
+            was = (v & UP_HDR_BIT) != 0;
+            if (want >= 0 && want != was) {
+                size_t cap = (size_t)st.st_size + 16;
+                out = (char *)malloc(cap);
+                int n = out ? snprintf(out, cap, "%.*s%lu%s", (int)(p - b), b, v ^ UP_HDR_BIT, end) : -1;
+                if (n <= 0 || (size_t)n >= cap || up_write(fresh, (const uint8_t *)out, (size_t)n) != 0 || rename(fresh, path) != 0) {
+                    (void)unlink(fresh);
+                    was = -1;
+                }
+            }
+        }
+    }
+    close(fd);
+    free(b);
+    free(out);
+    return was;
+}
+
+static void handle_output(int cfd, const char *method, const char *query) {
+    char app[300], hdr[4] = {0};
+    int was = -1;
+    (void)get_query_param(query, "hdr", hdr, sizeof(hdr));
+    if (strcmp(method, "POST") == 0 && peer_is_loopback(cfd) && (strcmp(hdr, "0") == 0 || strcmp(hdr, "1") == 0)) {
+        pthread_mutex_lock(&g_up_mu); /* not while an update replaces the same file */
+        if (!g_up.busy && up_app_dir(app, sizeof(app)) == 0) was = up_hdr(app, hdr[0] - '0');
+        pthread_mutex_unlock(&g_up_mu);
+        sb_log("output: hdr=%s was=%d", hdr, was);
+    }
+    if (was < 0) send_json(cfd, 409, "Conflict", "{\"error\":\"not changed\"}");
+    else send_json(cfd, 200, "OK", was ? "{\"was\":true}" : "{\"was\":false}");
+    close(cfd);
+}
+
 /* Every file of the old version is copied first. Each new one then replaces its
  * old one in a single step, the program itself last. */
 static int up_swap(const char *app, const UpList *list) {
     unsigned char a[32], b[32];
     char now[600], fresh[512], old[512];
     int change[UP_FILES] = {0}, had[UP_FILES] = {0}, done = 0, bad = 0;
+    const int hdr = up_hdr(app, -1);
     up_clear(UP_DIR "/old", 0);
     for (int i = 0; i < list->n && !bad; i++) {
         snprintf(now, sizeof(now), "%s/%s", app, list->name[i]);
@@ -459,7 +521,11 @@ static int up_swap(const char *app, const UpList *list) {
         up_dirs(now);
         if (rename(fresh, now) != 0) { sb_log("update: '%s' could not be replaced errno=%d", f, errno); break; }
     }
-    if (done == n) { sb_log("update: %d files replaced", n); return 0; }
+    if (done == n) {
+        if (hdr == 0) (void)up_hdr(app, 0); /* "SDR only" stays */
+        sb_log("update: %d files replaced", n);
+        return 0;
+    }
     for (int k = done - 1; k >= 0; k--) { /* back to how it was */
         const char *f = list->name[order[k]];
         snprintf(now, sizeof(now), "%s/%s", app, f);

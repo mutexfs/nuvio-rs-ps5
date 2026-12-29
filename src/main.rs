@@ -2757,6 +2757,7 @@ fn run_interactive_ui(
     feeds: &mut Feeds,
 ) {
     let mut warm_at = 0i64;
+    let mut hdr_told: Option<bool> = None;
     let (home_t0, mut home_seen) = (unsafe { nuvio_now_ms() }, 0);
     unsafe {
         let mut pad_handle = pad;
@@ -2890,7 +2891,7 @@ fn run_interactive_ui(
                                 audio_lang: 0,
                                 audio_output: state.audio_output,
                                 audio_delay_ms: 0,
-                                hdr: state.settings_hdr,
+                                hdr: state.settings_hdr && state.hdr_started,
                                     hdr_peak: app::HDR_PEAKS[state.hdr_peak % app::HDR_PEAKS.len()],
                                     size: state.player_zoom(),
                                 sub_lang: 0,
@@ -3147,7 +3148,7 @@ fn run_interactive_ui(
                                     audio_lang: state.settings_audio_lang,
                                     audio_output: state.audio_output,
                                     audio_delay_ms: state.audio_delay * crate::app::AUDIO_DELAY_STEP_MS,
-                                    hdr: state.settings_hdr,
+                                    hdr: state.settings_hdr && state.hdr_started,
                                     hdr_peak: app::HDR_PEAKS[state.hdr_peak % app::HDR_PEAKS.len()],
                                     size: state.player_zoom(),
                                     sub_lang: state.settings_sub_lang,
@@ -3310,6 +3311,17 @@ fn run_interactive_ui(
                 log_bytes(fd, b"[nuvio-rs] library could not be saved");
             }
             start_push(state, feeds, acc, pass_at);
+            // "SDR only" is for the menus too, from the next start on.
+            if state.streambuf_ok && hdr_told != Some(state.settings_hdr) && (hdr_told.is_none() || !robot::active()) {
+                let was = net::set_app_hdr(state.settings_hdr);
+                log_bytes(fd, format!("[nuvio-rs] app with HDR: wanted={} was={:?}", state.settings_hdr, was).as_bytes());
+                if hdr_told.is_none() {
+                    // Where it cannot be changed, only the films follow the setting.
+                    state.hdr_started = was.unwrap_or(state.settings_hdr);
+                }
+                hdr_told = Some(state.settings_hdr);
+                dirty = true;
+            }
             // The Usenet helper stays logged in as long as it hears this.
             if pass_at >= warm_at && state.usenet_health.ok && state.usenet_health.configured {
                 warm_at = pass_at + WARM_EVERY_MS;

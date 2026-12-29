@@ -33,6 +33,7 @@
   50% to 200%.
 - Settings, Playback: "Picture output" is HDR or SDR only, for a TV without HDR. This was the "HDR output" switch.
   "Sources to show" is All, HDR only or SDR only.
+- "SDR only" is now for the whole app: the TV leaves HDR in the menus too, after Nuvio is opened again.
 - The update banner says in a few words what is new, and the short list is shown while the update downloads.
 - After an update, "What's new" is shown once.
 - The source list shows the full file name of the selected source.

@@ -110,7 +110,11 @@ for name, full in sorted(local.items()):
     with open(full, "rb") as f:
         data = f.read()
     there = size(ftp, ROOT + "/" + name)
-    if there != len(data) or read(ftp, ROOT + "/" + name) != data:
+    have = read(ftp, ROOT + "/" + name) if there == len(data) else None
+    if name == "sce_sys/param.json" and have is not None:
+        # "SDR only" in Nuvio's settings changes this number; that is not another version.
+        have = have.replace(b'"attribute": 1107296256', b'"attribute": 1644167168')
+    if have != data:
         changed.append(name)
         print("  %-28s %s" % (name, "new" if there is None else "different"))
 no_music = "sce_sys/snd0.at9" not in local and size(ftp, ROOT + "/sce_sys/snd0.at9") is not None

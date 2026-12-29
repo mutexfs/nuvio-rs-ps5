@@ -273,6 +273,13 @@ pub fn request(req: &HttpRequest<'_>) -> Option<HttpResponse> {
     parse_response(&hdrs)
 }
 
+/// Whether the console treats this app as one with HDR, from the next start on. Answers
+/// how it was, `None` when it could not be changed.
+pub fn set_app_hdr(on: bool) -> Option<bool> {
+    let body = http_post_local(STREAMBUF_PORT, if on { "/output?hdr=1" } else { "/output?hdr=0" }, 256)?;
+    Some(body.windows(10).any(|w| w == b"\"was\":true"))
+}
+
 /// Asks the stream helper to get a newer version and install it once this app is closed.
 /// The connection stays open on purpose: the helper sees by it that the app still runs.
 pub fn start_update(version: &str, current: &str) -> bool {

@@ -192,6 +192,28 @@ s, _ = press("0.14.8"); until("ready"); s.close(); st = until("failed")
 assert st["error"] == "swap" and on_disk() == before, st
 print("PASS half an update is undone")
 
+# HDR or not is one bit in param.json. An update keeps "SDR only", and nothing else in the file changes.
+def output(hdr):
+    try:
+        return json.load(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8787/output?hdr=" + hdr, b"", method="POST"), timeout=5)).get("was")
+    except urllib.error.HTTPError as e:
+        return e.code
+PARAM = b'{\n  "ageLevel": {"default": 0},\n  "attribute": 1644167168,\n  "attribute2": 0,\n  "attribute3": 524352,\n  "v": "%s"\n}\n'
+SDR = PARAM.replace(b"1644167168", b"1107296256")
+param = lambda: open(APP + "/sce_sys/param.json", "rb").read()
+install(dict(OLD, **{"sce_sys/param.json": PARAM % b"old"}))
+assert (output("1"), param()) == (True, PARAM % b"old")
+assert (output("0"), param()) == (True, SDR % b"old") and (output("0"), param()) == (False, SDR % b"old")
+assert (output("1"), param()) == (False, PARAM % b"old") and output("2") == 409 and output("") == 409
+output("0")
+hz = zipped(dict(NEW, **{"sce_sys/param.json": PARAM % b"new"})); offer("0.14.8", hz, sign("0.14.8", hz))
+s, _ = press("0.14.8"); until("ready"); assert output("1") == 409 and param() == SDR % b"old"; s.close(); until("done"); assert param() == SDR % b"new"
+output("1"); offer("0.14.8", hz, sign("0.14.8", hz)); s, _ = press("0.14.8"); until("ready"); s.close(); until("done"); assert param() == PARAM % b"new"
+for odd in (b"", b"{}", b'{"attribute": "x"}', b'{"attribute2": 5}', b'{"attribute"', b'{"attribute":99999999999}', b"\0" * 50, b"x" * 70000):
+    open(APP + "/sce_sys/param.json", "wb").write(odd); assert output("0") == 409 and param() == odd, odd[:20]
+os.remove(APP + "/sce_sys/param.json"); assert output("0") == 409 and not os.path.exists(APP + "/sce_sys/param.json.new")
+print("PASS HDR or SDR for the whole app")
+
 # 6. Two presses, then a new helper is started during the swap.
 install(OLD); offer("0.14.8", good, sign("0.14.8", good))
 s, _ = press("0.14.8"); s2, _ = press("0.14.8"); until("ready"); s.close(); time.sleep(1); assert status()["state"] == "ready"

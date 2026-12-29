@@ -789,6 +789,8 @@ pub struct AppState {
     pub from_card: bool,
     pub settings_prefer_dv: bool,
     pub settings_hdr: bool,
+    /// The console was told at the start that this app has HDR. A change waits for the next start.
+    pub hdr_started: bool,
     /// Index in `HDR_PEAKS`.
     pub hdr_peak: usize,
     /// Index in `SOURCE_RANGES`.
@@ -974,6 +976,7 @@ impl AppState {
             from_card: false,
             settings_prefer_dv: false,
             settings_hdr: true,
+            hdr_started: true,
             hdr_peak: 0,
             source_range: 0,
             settings_sub_lang: 0,
@@ -3415,7 +3418,7 @@ impl AppState {
             3 => alloc::vec![
                 row(Id::Sort, Choice, "Default stream sort", "Order of the source list", String::from(self.sort_order.label())),
                 row(Id::PreferDv, Toggle(self.settings_prefer_dv), "Prefer Dolby Vision", "List Dolby Vision sources first", none()),
-                row(Id::Hdr, Choice, "Picture output", if self.settings_hdr { "For a TV without HDR choose SDR only. HDR films are then converted" } else { "Menus are SDR too. TV still in HDR? Set the PS5's own HDR to On When Supported" }, String::from(if self.settings_hdr { "HDR" } else { "SDR only" })),
+                row(Id::Hdr, Choice, "Picture output", if self.settings_hdr != self.hdr_started { "Close Nuvio and open it again to finish the change" } else if self.settings_hdr { "For a TV without HDR choose SDR only. HDR films are then converted" } else { "HDR films are converted. If the TV stays in HDR, set HDR on the PS5 to On When Supported" }, String::from(if self.settings_hdr { "HDR" } else { "SDR only" })),
                 row(Id::HdrPeak, Choice, "TV brightness", "Fits bright scenes to what your TV can show, per scene with Dolby Vision. Auto leaves it to the TV", match HDR_PEAKS[self.hdr_peak % HDR_PEAKS.len()] {
                     0 => String::from("Auto"),
                     n => format!("{} nits", n),
