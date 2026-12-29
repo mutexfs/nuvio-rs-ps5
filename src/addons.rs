@@ -496,7 +496,7 @@ fn parse_meta_preview(v: &Value) -> Option<MetaPreview> {
         description: str_field(v, "description"),
         release_info: str_field(v, "releaseInfo"),
         imdb_rating: str_field(v, "imdbRating"),
-        logo: str_field(v, "logo").map(|u| crate::models::normalize_image_url(&u)),
+        logo: str_field(v, "logo").map(|u| crate::models::normalize_logo_url(&u)),
         genres: v.get("genres").map(str_list).unwrap_or_default(),
     })
 }
@@ -527,7 +527,7 @@ fn parse_meta_detail(v: &Value) -> Option<MetaDetail> {
         name: str_field(v, "name").unwrap_or_default(),
         poster: str_field(v, "poster").map(|u| crate::models::normalize_image_url(&u)),
         background: str_field(v, "background").map(|u| crate::models::normalize_image_url(&u)),
-        logo: str_field(v, "logo").map(|u| crate::models::normalize_image_url(&u)),
+        logo: str_field(v, "logo").map(|u| crate::models::normalize_logo_url(&u)),
         description: str_field(v, "description"),
         release_info: str_field(v, "releaseInfo"),
         imdb_rating: str_field(v, "imdbRating"),

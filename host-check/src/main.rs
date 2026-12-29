@@ -1461,6 +1461,11 @@ fn run_tests() {
         models::normalize_image_url("https://image.tmdb.org/t/p/w500/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg"),
         "https://image.tmdb.org/t/p/w500/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg"
     );
+    assert_eq!(models::normalize_image_url("https://image.tmdb.org/t/p/original/a.jpg"), "https://image.tmdb.org/t/p/w1920/a.jpg");
+    assert_eq!(models::normalize_logo_url("https://image.tmdb.org/t/p/original/a.png"), "https://image.tmdb.org/t/p/w780/a.png");
+    assert_eq!(models::normalize_logo_url("https://image.tmdb.org/t/p/original/a.svg"), "https://image.tmdb.org/t/p/w780/a.png");
+    assert_eq!(models::normalize_logo_url("https://image.tmdb.org/t/p/w500/a.png"), "https://image.tmdb.org/t/p/w500/a.png");
+    assert_eq!(models::normalize_logo_url("https://images.metahub.space/logo/medium/tt1/img"), "https://images.metahub.space/logo/medium/tt1/img");
     assert!(addons::DEFAULT_MAX_BYTES >= 2 * 1024 * 1024);
     let metas = addons::parse_catalog_response(br#"{"metas":[{"id":"tt0816692","type":"movie","name":"Interstellar","poster":"https://images.metahub.space/poster/small/tt0816692/img","releaseInfo":"2014","imdbRating":"8.7"}]}"#);
     assert_eq!(metas.len(), 1);

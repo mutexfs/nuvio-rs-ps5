@@ -149,7 +149,7 @@ fn to_meta(p: &MetaPreview, cat: &CatalogRef) -> Option<MetaItem> {
     m.description = p.description.clone().unwrap_or_default();
     m.poster = models::normalize_image_url(p.poster.as_deref().unwrap_or(""));
     m.background = models::normalize_image_url(p.background.as_deref().unwrap_or(""));
-    m.logo = p.logo.clone().unwrap_or_default();
+    m.logo = models::normalize_logo_url(p.logo.as_deref().unwrap_or(""));
     if m.logo.is_empty() && m.id.starts_with("tt") {
         m.logo = models::metahub_logo_url(&m.id);
     }

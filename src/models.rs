@@ -50,6 +50,7 @@ pub fn metahub_logo_url(imdb_id: &str) -> String {
 /// MetaHub serves posters as WebP by default (not decodable by stb_image).
 /// The same asset is available as JPEG by appending `.jpg`, which keeps the
 /// Cinemeta catalog posters loading through ps5-streambuf `/fetch`.
+/// TMDB originals can be 4K files of 5 to 9 MB; the menus are 1920 wide, so that size is asked for.
 pub fn normalize_image_url(url: &str) -> String {
     let u = url.trim();
     if u.starts_with("https://images.metahub.space/poster/") && u.ends_with("/img") {
@@ -57,8 +58,24 @@ pub fn normalize_image_url(url: &str) -> String {
         s.push_str(u);
         s.push_str(".jpg");
         s
+    } else if u.contains("://image.tmdb.org/t/p/original/") && !u.ends_with(".svg") {
+        u.replacen("/t/p/original/", "/t/p/w1920/", 1)
     } else {
         String::from(u)
+    }
+}
+
+/// The name of a title as a picture. TMDB originals go up to 9 MB for something drawn small, and
+/// TMDB makes a PNG of an SVG, which cannot be read here.
+pub fn normalize_logo_url(url: &str) -> String {
+    let u = url.trim();
+    if !u.contains("://image.tmdb.org/t/p/") {
+        return normalize_image_url(u);
+    }
+    let s = u.replacen("/t/p/original/", "/t/p/w780/", 1);
+    match s.strip_suffix(".svg") {
+        Some(name) => format!("{}.png", name),
+        None => s,
     }
 }
 

@@ -298,7 +298,7 @@ impl Progress {
         e.name = m.name.clone();
         e.poster = image(&m.poster);
         e.background = image(&m.background);
-        e.logo = image(&m.logo);
+        e.logo = crate::models::normalize_logo_url(m.logo.as_deref().unwrap_or(""));
         if e.pending {
             match next_after(m, e.season, e.episode, now) {
                 Some((s, n, title, released)) => {
@@ -404,8 +404,8 @@ pub fn parse(body: &[u8]) -> Vec<Entry> {
                 series: flag("series"),
                 name: text("name"),
                 poster: text("poster"),
-                background: text("background"),
-                logo: text("logo"),
+                background: crate::models::normalize_image_url(&text("background")),
+                logo: crate::models::normalize_logo_url(&text("logo")),
                 base: text("base"),
                 season: num("season").min(9999) as u16,
                 episode: num("episode").min(9999) as u16,

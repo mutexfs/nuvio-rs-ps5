@@ -369,7 +369,7 @@ fn detail_to_meta_update(state: &mut AppState, idx: usize, detail: &addons::Meta
     }
     if let Some(l) = &detail.logo {
         if !l.is_empty() {
-            item.logo = models::normalize_image_url(l);
+            item.logo = models::normalize_logo_url(l);
         }
     }
     if let Some(r) = &detail.imdb_rating {
