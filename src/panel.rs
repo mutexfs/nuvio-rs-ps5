@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::app::{NavKey, AUDIO_DELAY_STEP_MS, AUDIO_OUTPUTS, SUBTITLE_COLORS, SUBTITLE_COLOR_LABELS};
-use crate::subtitles::{SubtitleSizePreset, SubtitleStyle};
+use crate::subtitles::{SubtitleSize, SubtitleStyle};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
@@ -77,7 +77,7 @@ pub enum Act {
 /// How text subtitles look.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Look {
-    pub size: SubtitleSizePreset,
+    pub size: SubtitleSize,
     pub color: usize,
     pub background: bool,
     pub shadow: bool,
@@ -242,7 +242,7 @@ impl Panel {
                 let ms = self.sub_ms.abs();
                 format!("{}{}.{} s", if self.sub_ms < 0 { "-" } else if ms > 0 { "+" } else { "" }, ms / 1000, ms % 1000 / 100)
             }
-            Control::Size => format!("{}%", self.look.size.px() as usize * 100 / 48),
+            Control::Size => self.look.size.label(),
             Control::Color => {
                 let name = SUBTITLE_COLOR_LABELS[self.look.color % SUBTITLE_COLOR_LABELS.len()];
                 format!("{}{}", &name[..1], name[1..].to_ascii_lowercase())
@@ -269,14 +269,7 @@ impl Panel {
                 self.receiver_ms = (self.receiver_ms as i32 + dir * step).clamp(0, 15 * step) as usize;
             }
             Control::SubtitleDelay => self.sub_ms = (self.sub_ms + dir * if fast { 500 } else { 100 }).clamp(-60_000, 60_000),
-            Control::Size => {
-                self.look.size = match (self.look.size, dir > 0) {
-                    (SubtitleSizePreset::Small, true) | (SubtitleSizePreset::Large, false) => SubtitleSizePreset::Medium,
-                    (SubtitleSizePreset::Medium, true) => SubtitleSizePreset::Large,
-                    (SubtitleSizePreset::Medium, false) => SubtitleSizePreset::Small,
-                    (s, _) => s,
-                }
-            }
+            Control::Size => self.look.size = self.look.size.step(dir > 0),
             Control::Color => self.look.color = around(self.look.color, SUBTITLE_COLORS.len()),
             Control::Background => self.look.background = !self.look.background,
             Control::Shadow => self.look.shadow = !self.look.shadow,

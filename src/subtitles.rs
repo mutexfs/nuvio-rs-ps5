@@ -6,35 +6,32 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+/// Size in percent, in the range and steps of Nuvio TV. 100% is 24sp there: 48 pixels at 1080p.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum SubtitleSizePreset {
-    Small,   // 40px @ 1080p
-    Medium,  // 48px @ 1080p (Netflix default)
-    Large,   // 56px @ 1080p
-}
+pub struct SubtitleSize(pub u16);
 
-impl SubtitleSizePreset {
+impl SubtitleSize {
+    pub const NORMAL: Self = Self(100);
+
     pub const fn px(self) -> u16 {
-        match self {
-            Self::Small => 40,
-            Self::Medium => 48,
-            Self::Large => 56,
-        }
+        48 * self.0 / 100
     }
 
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Small => "SMALL (40PX)",
-            Self::Medium => "MEDIUM (48PX)",
-            Self::Large => "LARGE (56PX)",
-        }
+    pub fn step(self, up: bool) -> Self {
+        Self(if up { self.0 + 10 } else { self.0 - 10 }.clamp(50, 200))
     }
 
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Small => Self::Medium,
-            Self::Medium => Self::Large,
-            Self::Large => Self::Small,
+    pub fn label(self) -> String {
+        alloc::format!("{}%", self.0)
+    }
+
+    /// From the settings file. Up to 0.14.8 there were three sizes with a name.
+    pub fn parse(t: &str) -> Option<Self> {
+        match t.split(' ').next()? {
+            "SMALL" => Some(Self(80)),
+            "MEDIUM" => Some(Self(100)),
+            "LARGE" => Some(Self(120)),
+            n => n.strip_suffix('%')?.parse().ok().filter(|n| (50..=200).contains(n)).map(|n: u16| Self(n / 10 * 10)),
         }
     }
 }
@@ -63,7 +60,7 @@ impl SubtitleStyle {
         }
     }
 
-    pub fn with_preset(mut self, preset: SubtitleSizePreset) -> Self {
+    pub fn with_preset(mut self, preset: SubtitleSize) -> Self {
         self.font_size_1080p = preset.px();
         self
     }

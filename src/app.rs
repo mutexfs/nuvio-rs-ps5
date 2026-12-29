@@ -18,7 +18,7 @@ use crate::json::{self, Value};
 use crate::models::{Episode, HomeRowData, MediaType, MetaItem};
 use crate::share::{Library, LibrarySort, Op, Outbox, SavedItem, What, LIBRARY_TYPES};
 use crate::streams::{self, SortOrder, StreamEntry};
-use crate::subtitles::{SubtitleSizePreset, SubtitleStyle};
+use crate::subtitles::{SubtitleSize, SubtitleStyle};
 use crate::theme::ThemeId;
 use crate::usenet_cfg::{ProbeResult, UsenetConfig, UsenetHealth};
 
@@ -770,7 +770,7 @@ pub struct AppState {
     // Settings (Horizon top-tab settings from nuvio-src)
     pub settings_category: usize,
     pub settings_focus: usize,
-    pub sub_preset: SubtitleSizePreset,
+    pub sub_preset: SubtitleSize,
     pub sub_style: SubtitleStyle,
     pub sub_color_idx: usize,
     pub settings_autoplay: bool,
@@ -958,7 +958,7 @@ impl AppState {
             usenet_probe: None,
             settings_category: 0,
             settings_focus: 0,
-            sub_preset: SubtitleSizePreset::Medium,
+            sub_preset: SubtitleSize::NORMAL,
             sub_style: SubtitleStyle::netflix_default(),
             sub_color_idx: 0,
             settings_autoplay: false,
@@ -3327,7 +3327,7 @@ impl AppState {
                 row(Id::Amoled, Toggle(self.oled_true_black), "AMOLED black", "Use pure #000000 surfaces", none()),
                 row(Id::MenuSize, Choice, "Menu size", "Text, posters and buttons in the menus", String::from(MENU_SIZES[self.menu_size % MENU_SIZES.len()].0)),
                 row(Id::PlayerSize, Choice, "Player size", "Title, times and buttons during a video", String::from(PLAYER_SIZES[self.player_size % PLAYER_SIZES.len()].0)),
-                row(Id::SubSize, Choice, "Subtitle size", "Subtitle text size at 1080p", String::from(self.sub_preset.label())),
+                row(Id::SubSize, Slider, "Subtitle size", "100% is the normal size of Nuvio on Android TV", self.sub_preset.label()),
                 row(Id::SubColor, Choice, "Subtitle text color", "Netflix default is white", String::from(SUBTITLE_COLOR_LABELS[self.sub_color_idx % SUBTITLE_COLOR_LABELS.len()])),
                 row(Id::SubBox, Toggle(self.sub_style.bg_box_opacity > 0), "Subtitle background box", "Netflix default is a fully transparent box", none()),
                 row(Id::SubShadow, Toggle(self.sub_style.shadow_offset_px > 0), "Subtitle drop shadow", "Soft dark shadow behind subtitle text", none()),
@@ -3417,6 +3417,10 @@ impl AppState {
         let step = |v: usize, len: usize| if up { (v + 1).min(len - 1) } else { v.saturating_sub(1) };
         match id {
             SettingId::Connections => self.net_conns = step(self.net_conns.max(1) as usize - 1, MAX_CONNS as usize) as u8 + 1,
+            SettingId::SubSize => {
+                self.sub_preset = self.sub_preset.step(up);
+                self.sub_style = self.sub_style.with_preset(self.sub_preset);
+            }
             SettingId::AudioDelay => self.audio_delay = step(self.audio_delay, 16),
             SettingId::BufferSize => self.buffer_idx = step(self.buffer_idx, BUFFER_SIZES_MB.len()),
             SettingId::StartBuffer => self.start_buffer_idx = step(self.start_buffer_idx, START_BUFFER_SEC.len()),
@@ -3464,10 +3468,6 @@ impl AppState {
             SettingId::Amoled => self.oled_true_black = !self.oled_true_black,
             SettingId::UpdateNotice => self.update_on = !self.update_on,
             SettingId::MenuSounds => self.menu_sounds = (self.menu_sounds + 1) % MENU_SOUNDS.len(),
-            SettingId::SubSize => {
-                self.sub_preset = self.sub_preset.next();
-                self.sub_style = self.sub_style.with_preset(self.sub_preset);
-            }
             SettingId::SubColor => {
                 self.sub_color_idx = (self.sub_color_idx + 1) % SUBTITLE_COLORS.len();
                 self.sub_style.color_rgba = SUBTITLE_COLORS[self.sub_color_idx];
@@ -3527,7 +3527,7 @@ impl AppState {
                 self.focus_screen(Screen::Addons);
                 return AppAction::None;
             }
-            SettingId::AudioDelay | SettingId::Connections | SettingId::BufferSize | SettingId::StartBuffer | SettingId::Info => {
+            SettingId::SubSize | SettingId::AudioDelay | SettingId::Connections | SettingId::BufferSize | SettingId::StartBuffer | SettingId::Info => {
                 return AppAction::None;
             }
         }
@@ -3546,7 +3546,7 @@ impl AppState {
             ("update_news", json::array(self.update_news.iter().map(|r| json::s(r)).collect())),
             ("update_hidden", json::s(&self.update_hidden)),
             ("update_checked", json::num(self.update_checked as f64)),
-            ("sub_size", json::s(self.sub_preset.label())),
+            ("sub_size", json::s(&self.sub_preset.label())),
             ("sub_color", n(self.sub_color_idx)),
             ("sub_box", json::boolean(self.sub_style.bg_box_opacity > 0)),
             ("sub_shadow", json::boolean(self.sub_style.shadow_offset_px > 0)),
@@ -3593,16 +3593,9 @@ impl AppState {
                 t = t.next();
             }
         }
-        if let Some(want) = text("sub_size") {
-            let mut t = self.sub_preset;
-            for _ in 0..8 {
-                if t.label() == want {
-                    self.sub_preset = t;
-                    self.sub_style = self.sub_style.with_preset(t);
-                    break;
-                }
-                t = t.next();
-            }
+        if let Some(size) = text("sub_size").and_then(SubtitleSize::parse) {
+            self.sub_preset = size;
+            self.sub_style = self.sub_style.with_preset(size);
         }
         if let Some(want) = text("sort") {
             for o in [SortOrder::SizeDesc, SortOrder::SizeAsc, SortOrder::QualityHdr] {

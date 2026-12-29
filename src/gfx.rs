@@ -5215,12 +5215,12 @@ fn subtitle_lines(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, bottom
         style.font_size_1080p as f32
     } else {
         48.0
-    } * (2048.0 / 2478.0);
+    };
     let lh = line_height_px(px);
     // Own line breaks first, then wrap what is still too wide.
     let mut lines: Vec<String> = Vec::new();
     for part in line_text.split('\n').map(str::trim).filter(|l| !l.is_empty()) {
-        lines.extend(wrap_lines(part, px, WEIGHT_SEMIBOLD, 1520, 4));
+        lines.extend(wrap_lines(part, px, WEIGHT_SEMIBOLD, 1700, 4));
     }
     lines.truncate(5);
     let mut ty = HEIGHT.saturating_sub(bottom_margin + lh * lines.len());
@@ -5235,6 +5235,9 @@ fn subtitle_lines(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, bottom
         ty += lh;
     }
 }
+
+/// subtitleBottomPlacement() at the standard offset of 5: 1.25% padding, then 8% of the rest.
+const SUB_BOTTOM: usize = 98;
 
 /// How much of the bottom the open controls take, with some air above the title.
 const OSD_H: usize = 306;
@@ -5343,7 +5346,7 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
 
     // Subtitles (always visible when cue active)
     if !osd.subtitle_text.is_empty() {
-        render_subtitle(fb, osd.subtitle_text, osd.sub_style, if osd_h { zp(OSD_H) } else { 74 });
+        render_subtitle(fb, osd.subtitle_text, osd.sub_style, if osd_h { zp(OSD_H) } else { SUB_BOTTOM });
     }
 }
 

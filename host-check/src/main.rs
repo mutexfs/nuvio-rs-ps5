@@ -1355,8 +1355,12 @@ fn run_tests() {
     st.handle_key(NavKey::Select);
     assert_eq!(st.sub_style.shadow_offset_px, 0);
     st.settings_focus = 4;
-    st.handle_key(NavKey::Select);
-    assert_eq!(st.sub_preset, subtitles::SubtitleSizePreset::Large);
+    st.handle_key(NavKey::Right);
+    assert_eq!((st.sub_preset.0, st.sub_style.font_size_1080p), (110, 52));
+    for (old, want) in [("SMALL (40PX)", Some(80)), ("MEDIUM (48PX)", Some(100)), ("LARGE (56PX)", Some(120)), ("150%", Some(150)), ("900%", None), ("%", None), ("", None)] {
+        assert_eq!(subtitles::SubtitleSize::parse(old).map(|s| s.0), want, "{}", old);
+    }
+    assert_eq!((subtitles::SubtitleSize(200).step(true).0, subtitles::SubtitleSize(50).step(false).0), (200, 50));
     // Settings category rail switches with L1/R1; Discover load-more action.
     st.handle_key(NavKey::NextPage);
     assert_eq!(st.settings_category, 2);
@@ -2025,6 +2029,13 @@ fn render_previews() {
     };
     gfx::render_player_overlay(&mut fb, &osd);
     save_png("/work/previews/player_osd.png", &fb);
+    for size in [80, 100, 150, 200] {
+        gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
+        let style = style.with_preset(subtitles::SubtitleSize(size));
+        gfx::render_player_overlay(&mut fb, &gfx::PlayerOsd { osd_visible: false, sub_style: &style, subtitle_text: "This is how a long line of subtitles looks on the screen.\nAnd this is the second one.", ..osd });
+        save_png(&format!("/work/previews/subtitle_{}.png", size), &fb);
+    }
+    gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
     gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
     let lines = ["\u{0645}\u{0631}\u{062D}\u{0628}\u{0627}\u{060C} \u{0643}\u{064A}\u{0641} \u{062D}\u{0627}\u{0644}\u{0643}\u{061F}", "\u{0648}\u{0635}\u{0644}\u{062A} \u{0627}\u{0644}\u{0633}\u{0627}\u{0639}\u{0629} 10:30 \u{0625}\u{0644}\u{0649} New York (\u{0623}\u{0645}\u{0633}).", "\u{0644}\u{0627} \u{0623}\u{0639}\u{0631}\u{0641}!", "\u{06CC}\u{06C1} \u{0627}\u{0631}\u{062F}\u{0648} \u{06C1}\u{06D2}", "He said \u{0634}\u{0643}\u{0631}\u{0627} to me \u{266A} Singing \u{266B} \u{266C} \u{2669} \u{266D} \u{266F}"];
     gfx::render_subtitle(&mut fb, &lines.join("\n"), &style, 200);
@@ -2124,7 +2135,7 @@ fn sample_panel() -> panel::Panel {
     for (i, l) in ["Arabic", "Chinese", "Danish", "Finnish", "French", "German", "Greek", "Hebrew", "Spanish"].iter().enumerate() {
         subs.push(t(20 + i as i32, l, "", "", "PGS", false));
     }
-    let look = panel::Look { size: subtitles::SubtitleSizePreset::Medium, color: 0, background: false, shadow: true };
+    let look = panel::Look { size: subtitles::SubtitleSize::NORMAL, color: 0, background: false, shadow: true };
     panel::Panel::new(audio, subs, "English", 0, 0, look)
 }
 
@@ -2151,7 +2162,7 @@ fn track_panel() {
     assert_eq!(k(&mut p, &[Right, Select, Select]), Act::Changed(Control::SubtitleDelay));
     assert_eq!((p.sub_ms, p.value(Control::SubtitleDelay).as_str()), (-200, "-0.2 s"));
     assert_eq!(k(&mut p, &[Down, Right, Select]), Act::Changed(Control::Size));
-    assert_eq!(p.look.style().font_size_1080p, 56);
+    assert_eq!((p.look.size.0, p.look.style().font_size_1080p), (110, 52));
     // Opened again: on the track that plays, in the tab used last.
     p.open(3, 12);
     assert_eq!((p.tab, p.col, p.sub_row), (Tab::Subtitles, 1, 2));
