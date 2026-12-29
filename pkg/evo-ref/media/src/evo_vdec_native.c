@@ -1406,16 +1406,27 @@ static unsigned hevc_ps_id(int type, const uint8_t *payload, int len)
  *   header was written, two different PPS 0 in one AU. The decoder refuses
  *   that IRAP (0x811d0301) and every picture up to the next one is lost:
  *   hardware 2026-10-01, Avengers: Endgame UHD remux, 126 of 300 frames
- *   gone and green/black blocks after a seek. Keeping the last of each is
- *   exactly what the stream means - the in-band set, nearest the slice.
+ *   gone and green/black blocks after a seek. One of each is kept, and it is
+ *   the stream's own. The filter can also put its copy last, right before the
+ *   slice: the header's old PPS then won, and the picture stood still for as
+ *   long as the film used another one (hardware 2026-12-29, Interstellar UHD,
+ *   0x811d0303 on every IRAP). `hdr` is the header the copy comes from.
  *
  * Start codes are kept as found, so the output is never longer than the
  * input. Returns the bytes written.
  */
 #define AU_MAX_NALS 512
 
+static int bytes_within(const uint8_t *hay, int hay_size, const uint8_t *p, int size)
+{
+    for (int i = 0; hay && size > 0 && i + size <= hay_size; i++)
+        if (hay[i] == p[0] && memcmp(hay + i, p, (size_t)size) == 0)
+            return 1;
+    return 0;
+}
+
 __attribute__((noinline)) static int hevc_copy_base_layer(uint8_t *dst, const uint8_t *au, int size, int *stripped,
-                                int *dups)
+                                int *dups, const uint8_t *hdr, int hdr_size)
 {
     int sc_at[AU_MAX_NALS], nal_at[AU_MAX_NALS], end_at[AU_MAX_NALS];
     uint32_t key[AU_MAX_NALS];
@@ -1465,6 +1476,16 @@ __attribute__((noinline)) static int hevc_copy_base_layer(uint8_t *dst, const ui
         memcpy(dst, au, (size_t)size);
         return size;
     }
+    /* Two sets that differ, and the later one is the header's: the first ones count. */
+    int keep_first = 0;
+    for (int k = 0; k < count && !keep_first; k++)
+        for (int m = k + 1; key[k] && m < count && !keep_first; m++) {
+            const int a = end_at[k] - nal_at[k], b = end_at[m] - nal_at[m];
+            if (key[m] != key[k] || (a == b && memcmp(au + nal_at[k], au + nal_at[m], (size_t)a) == 0))
+                continue;
+            keep_first = bytes_within(hdr, hdr_size, au + nal_at[m], b) &&
+                         !bytes_within(hdr, hdr_size, au + nal_at[k], a);
+        }
     /* Pass 2: copy what the decoder should see. */
     int o = 0;
     for (int k = 0; k < count; k++) {
@@ -1475,7 +1496,7 @@ __attribute__((noinline)) static int hevc_copy_base_layer(uint8_t *dst, const ui
         }
         if (key[k]) {
             int replaced = 0;
-            for (int m = k + 1; m < count && !replaced; m++)
+            for (int m = keep_first ? 0 : k + 1; m < (keep_first ? k : count) && !replaced; m++)
                 replaced = key[m] == key[k];
             if (replaced) {
                 (*dups)++;
@@ -1513,7 +1534,9 @@ static int decode_one(evo_vdec_native *n, const uint8_t *au, int size,
     const int au_size_orig = size;
     if (n->desc->codec_type == SCE_VIDEODEC2_CODEC_HEVC) {
         int stripped = 0, dups = 0;
-        size = hevc_copy_base_layer(slot_mem, au, size, &stripped, &dups);
+        size = hevc_copy_base_layer(slot_mem, au, size, &stripped, &dups,
+                                    n->bsf_par ? n->bsf_par->extradata : NULL,
+                                    n->bsf_par ? n->bsf_par->extradata_size : 0);
         if ((stripped || dups) && !n->dv_strip_logged) {
             n->dv_strip_logged = 1;
             note("EVO vdec native: HEVC AU cleaned - %d NAL unit(s) of type 48-63 "
