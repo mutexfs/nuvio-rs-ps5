@@ -4,7 +4,18 @@
 use alloc::vec::Vec;
 use core::ffi::{c_int, c_void};
 
-use crate::gfx::{HEIGHT, WIDTH};
+use crate::gfx::{zoom, zp, HEIGHT, WIDTH};
+
+/// Sizes and places are canvas units; the letters are made at their real size.
+fn zf(px: f32) -> f32 {
+    px * zoom() as f32 / 100.0
+}
+
+/// Screen to canvas, rounded up so that text always fits the room it asked for.
+fn back(v: usize) -> usize {
+    let z = zoom();
+    if z == 100 { v } else { (v * 100 + z - 1) / z }
+}
 
 extern "C" {
     fn nuvio_font_draw_ex(
@@ -50,15 +61,15 @@ fn with_cstr<R>(text: &str, f: impl FnOnce(*const u8) -> R) -> R {
 /// Width in pixels of the widest line at `px`.
 pub fn text_width_px(text: &str, px: f32, weight: i32) -> usize {
     with_cstr(text, |p| unsafe {
-        let w = nuvio_font_width_px(p, px, weight as c_int);
-        if w > 0 { w as usize } else { 0 }
+        let w = nuvio_font_width_px(p, zf(px), weight as c_int);
+        if w > 0 { back(w as usize) } else { 0 }
     })
 }
 
 pub fn line_height_px(px: f32) -> usize {
     unsafe {
-        let h = nuvio_font_line_height_px(px);
-        if h > 0 { h as usize } else { px as usize + 2 }
+        let h = nuvio_font_line_height_px(zf(px));
+        if h > 0 { back(h as usize) } else { px as usize + 2 }
     }
 }
 
@@ -76,10 +87,10 @@ pub fn draw_text_weight(fb: &mut [u32], x: usize, y: usize, text: &str, px: f32,
             fb.as_mut_ptr(),
             WIDTH as c_int,
             HEIGHT as c_int,
-            x as c_int,
-            y as c_int,
+            zp(x) as c_int,
+            zp(y) as c_int,
             p,
-            px,
+            zf(px),
             color,
             weight as c_int,
             0,
@@ -113,15 +124,15 @@ pub fn draw_text_shadow_weight(
             fb.as_mut_ptr(),
             WIDTH as c_int,
             HEIGHT as c_int,
-            x as c_int,
-            y as c_int,
+            zp(x) as c_int,
+            zp(y) as c_int,
             p,
-            px,
+            zf(px),
             color,
             weight as c_int,
             0,
             0,
-            shadow_px as c_int,
+            zp(shadow_px) as c_int,
             0xCC00_0000,
         );
     });
@@ -148,18 +159,18 @@ pub fn draw_text_wrapped(
             fb.as_mut_ptr(),
             WIDTH as c_int,
             HEIGHT as c_int,
-            x as c_int,
-            y as c_int,
+            zp(x) as c_int,
+            zp(y) as c_int,
             p,
-            px,
+            zf(px),
             color,
             weight as c_int,
-            max_width as c_int,
+            zp(max_width) as c_int,
             align as c_int,
-            shadow_px as c_int,
+            zp(shadow_px) as c_int,
             0xCC00_0000,
         );
-        if h > 0 { h as usize } else { 0 }
+        if h > 0 { back(h as usize) } else { 0 }
     })
 }
 

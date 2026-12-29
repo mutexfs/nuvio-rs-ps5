@@ -303,7 +303,9 @@ pub enum SettingId {
     PreferDv,
     Hdr,
     HdrPeak,
-    HdrOnly,
+    SourceRange,
+    MenuSize,
+    PlayerSize,
     SubLang,
     AudioLang,
     AudioOutput,
@@ -530,7 +532,7 @@ pub const SETTINGS_CATEGORIES: &[&str] = &[
     "About",
 ];
 
-pub const VERSION: &str = "0.14.8";
+pub const VERSION: &str = "0.14.9";
 pub const SYNC_NOTICE: &str = "Changes now sync to your Nuvio account. Turn it off in Settings.";
 /// How often GitHub is asked for the newest version, in seconds.
 pub const UPDATE_EVERY: i64 = 24 * 3600;
@@ -588,6 +590,47 @@ pub fn version_of(text: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(out)
 }
 
+/// Size of the menus, and of the player's controls, in percent.
+pub const MENU_SIZES: [(&str, usize); 3] = [("Normal", 100), ("Large", 110), ("Extra large", 120)];
+pub const PLAYER_SIZES: [(&str, usize); 3] = [("Normal", 100), ("Large", 125), ("Extra large", 150)];
+
+/// Which sources the list shows.
+pub const SOURCE_RANGES: [&str; 3] = ["All", "HDR only", "SDR only"];
+
+/// The short version of release notes: up to four points under "What's new", and of each only
+/// the bold start or the first sentence. The rest is for GitHub.
+pub fn release_news(notes: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut on = false;
+    for l in notes.lines().map(str::trim) {
+        let point = l.strip_prefix("- ").or_else(|| l.strip_prefix("* "));
+        match point {
+            None if l.is_empty() => {}
+            None if on => break,
+            None => on = l.to_ascii_lowercase().contains("what's new") || l.to_ascii_lowercase().contains("what\u{2019}s new"),
+            Some(t) if on && out.len() < 4 => {
+                let bold = t.strip_prefix("**").and_then(|r| r.split("**").next());
+                let short = bold.unwrap_or_else(|| t.find(". ").map_or(t, |i| &t[..i]));
+                // [text](link) to text, and no other signs of Markdown.
+                let mut plain = String::new();
+                let mut rest = short;
+                while let Some(i) = rest.find("](") {
+                    plain.push_str(&rest[..i]);
+                    rest = rest[i..].find(')').map_or("", |e| &rest[i + e + 1..]);
+                }
+                plain.push_str(rest);
+                let plain: String = plain.chars().filter(|c| !matches!(c, '*' | '`' | '[' | ']') && !c.is_control()).take(120).collect();
+                let plain = plain.trim().trim_end_matches('.');
+                if !plain.is_empty() {
+                    out.push(String::from(plain));
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    out
+}
+
 /// How loud the menu sounds are, in percent.
 pub const MENU_SOUNDS: [(&str, i32); 3] = [("Off", 0), ("Soft", 50), ("Normal", 100)];
 
@@ -605,6 +648,11 @@ pub struct AppState {
     /// The update notice: on or off, the newest version seen, the one that was hidden, last look.
     pub update_on: bool,
     pub update_latest: String,
+    /// What it brings, in a few words each.
+    pub update_news: Vec<String>,
+    /// Index in `MENU_SIZES` and `PLAYER_SIZES`.
+    pub menu_size: usize,
+    pub player_size: usize,
     pub update_hidden: String,
     pub update_checked: i64,
     /// The banner: how far it is open (0..=1000), its focused button (1 get, 2 close), the box with the code.
@@ -739,7 +787,8 @@ pub struct AppState {
     pub settings_hdr: bool,
     /// Index in `HDR_PEAKS`.
     pub hdr_peak: usize,
-    pub settings_hdr_only: bool,
+    /// Index in `SOURCE_RANGES`.
+    pub source_range: usize,
     pub settings_sub_lang: usize,
     pub settings_audio_lang: usize,
     /// Index in `AUDIO_OUTPUTS`.
@@ -825,6 +874,9 @@ impl AppState {
             menu_sounds: 1,
             update_on: true,
             update_latest: String::new(),
+            update_news: Vec::new(),
+            menu_size: 0,
+            player_size: 0,
             update_hidden: String::new(),
             update_checked: 0,
             update_open: 0,
@@ -918,7 +970,7 @@ impl AppState {
             settings_prefer_dv: false,
             settings_hdr: true,
             hdr_peak: 0,
-            settings_hdr_only: false,
+            source_range: 0,
             settings_sub_lang: 0,
             settings_audio_lang: 1,
             audio_output: 0,
@@ -1338,11 +1390,12 @@ impl AppState {
         let in_source: Vec<usize> = (0..self.streams.len())
             .filter(|&i| target.map_or_else(|| !self.stream_dup.get(i).copied().unwrap_or(false), |t| self.streams[i].name.eq_ignore_ascii_case(t)))
             .collect();
-        if self.settings_hdr_only {
-            let hdr: Vec<usize> = in_source.iter().copied().filter(|&i| self.streams[i].is_hdr()).collect();
-            // Never leave the list empty just because nothing is HDR.
-            if !hdr.is_empty() {
-                return hdr;
+        if self.source_range > 0 {
+            let want = self.source_range == 1;
+            let some: Vec<usize> = in_source.iter().copied().filter(|&i| self.streams[i].is_hdr() == want).collect();
+            // Never leave the list empty just because nothing fits.
+            if !some.is_empty() {
+                return some;
             }
         }
         in_source
@@ -2004,10 +2057,23 @@ impl AppState {
         }
     }
 
+    pub fn menu_zoom(&self) -> usize {
+        MENU_SIZES[self.menu_size % MENU_SIZES.len()].1
+    }
+
+    /// Signing in, profiles and the Usenet page are full as they are, so they keep their size.
+    pub fn screen_zoom(&self) -> usize {
+        if matches!(self.screen, Screen::Account | Screen::UsenetSetup) { 100 } else { self.menu_zoom() }
+    }
+
+    pub fn player_zoom(&self) -> usize {
+        PLAYER_SIZES[self.player_size % PLAYER_SIZES.len()].1
+    }
+
     pub fn discover_columns(&self) -> usize {
         // Nuvio GridCells.Adaptive(minSize = 126dp). At 1080p/2x: card 252px + 20px gap in
         // content width (screen - sidebar inset - 2*48dp padding).
-        let content_w = 1920usize.saturating_sub(108).saturating_sub(4 * 48);
+        let content_w = crate::gfx::canvas(self.menu_zoom()).0.saturating_sub(108).saturating_sub(4 * 48);
         let card = 252usize;
         let gap = 20usize;
         ((content_w + gap) / (card + gap)).max(2)
@@ -2168,13 +2234,16 @@ impl AppState {
         self.update_on && (now - self.update_checked >= UPDATE_EVERY || now < self.update_checked)
     }
 
-    /// GitHub's answer about the newest release. Only a plain version number is taken from it.
+    /// GitHub's answer about the newest release: its number, and the short points of its notes.
     pub fn update_answer(&mut self, body: &[u8], now: i64) {
         self.update_checked = now;
         self.settings_dirty = true;
-        let tag = json::parse_bytes(body).ok().and_then(|v| v.get("tag_name").and_then(Value::as_str).map(String::from)).unwrap_or_default();
-        if version_of(&tag).is_some() {
+        let v = json::parse_bytes(body).ok();
+        let field = |k: &str| v.as_ref().and_then(|v| v.get(k)).and_then(Value::as_str).unwrap_or("");
+        let tag = field("tag_name");
+        if version_of(tag).is_some() {
             self.update_latest = String::from(tag.trim_start_matches('v'));
+            self.update_news = release_news(field("body"));
         }
     }
 
@@ -2784,17 +2853,12 @@ impl AppState {
             .current_detail_meta()
             .map(|m| m.media_type == MediaType::Series)
             .unwrap_or(false);
+        let page = crate::gfx::canvas(self.menu_zoom()).1;
         match section {
             DetailSection::Hero => 0,
-            DetailSection::Seasons => 1000,
-            DetailSection::Episodes => 1080,
-            DetailSection::Tabs | DetailSection::Cast | DetailSection::MoreLike => {
-                if is_series {
-                    1720
-                } else {
-                    1080
-                }
-            }
+            DetailSection::Seasons => page - 80,
+            DetailSection::Tabs | DetailSection::Cast | DetailSection::MoreLike if is_series => page + 640,
+            _ => page,
         }
     }
 
@@ -3261,6 +3325,8 @@ impl AppState {
             1 => alloc::vec![
                 row(Id::Theme, Choice, "App Theme", "Accent and surface palette for the whole app", String::from(self.theme.label())),
                 row(Id::Amoled, Toggle(self.oled_true_black), "AMOLED black", "Use pure #000000 surfaces", none()),
+                row(Id::MenuSize, Choice, "Menu size", "Text, posters and buttons in the menus", String::from(MENU_SIZES[self.menu_size % MENU_SIZES.len()].0)),
+                row(Id::PlayerSize, Choice, "Player size", "Title, times and buttons during a video", String::from(PLAYER_SIZES[self.player_size % PLAYER_SIZES.len()].0)),
                 row(Id::SubSize, Choice, "Subtitle size", "Subtitle text size at 1080p", String::from(self.sub_preset.label())),
                 row(Id::SubColor, Choice, "Subtitle text color", "Netflix default is white", String::from(SUBTITLE_COLOR_LABELS[self.sub_color_idx % SUBTITLE_COLOR_LABELS.len()])),
                 row(Id::SubBox, Toggle(self.sub_style.bg_box_opacity > 0), "Subtitle background box", "Netflix default is a fully transparent box", none()),
@@ -3274,12 +3340,12 @@ impl AppState {
             3 => alloc::vec![
                 row(Id::Sort, Choice, "Default stream sort", "Order of the source list", String::from(self.sort_order.label())),
                 row(Id::PreferDv, Toggle(self.settings_prefer_dv), "Prefer Dolby Vision", "List Dolby Vision sources first", none()),
-                row(Id::Hdr, Toggle(self.settings_hdr), "HDR output", "HDR and Dolby Vision films play in HDR10. Turn off for a TV without HDR", none()),
+                row(Id::Hdr, Choice, "Picture output", "For a TV without HDR choose SDR only. HDR films are then converted", String::from(if self.settings_hdr { "HDR" } else { "SDR only" })),
                 row(Id::HdrPeak, Choice, "TV brightness", "Fits bright scenes to what your TV can show, per scene with Dolby Vision. Auto leaves it to the TV", match HDR_PEAKS[self.hdr_peak % HDR_PEAKS.len()] {
                     0 => String::from("Auto"),
                     n => format!("{} nits", n),
                 }),
-                row(Id::HdrOnly, Toggle(self.settings_hdr_only), "HDR only filter", "Hide SDR sources when HDR ones exist", none()),
+                row(Id::SourceRange, Choice, "Sources to show", "The list still shows everything when nothing fits", String::from(SOURCE_RANGES[self.source_range % SOURCE_RANGES.len()])),
                 row(Id::AutoplayNext, Toggle(self.settings_autoplay), "Autoplay next episode", "Start the next episode when one ends", none()),
                 row(Id::SkipIntro, Toggle(self.settings_skip), "Skip Intro", "A button to skip intros, recaps and credits. Asks introdb.app by title", none()),
                 row(Id::NextSource, Toggle(self.settings_next_source), "Try the next source", "Tries up to two more when a source does not start", none()),
@@ -3419,7 +3485,9 @@ impl AppState {
             SettingId::PreferDv => self.settings_prefer_dv = !self.settings_prefer_dv,
             SettingId::Hdr => self.settings_hdr = !self.settings_hdr,
             SettingId::HdrPeak => self.hdr_peak = (self.hdr_peak + 1) % HDR_PEAKS.len(),
-            SettingId::HdrOnly => self.settings_hdr_only = !self.settings_hdr_only,
+            SettingId::SourceRange => self.source_range = (self.source_range + 1) % SOURCE_RANGES.len(),
+            SettingId::MenuSize => self.menu_size = (self.menu_size + 1) % MENU_SIZES.len(),
+            SettingId::PlayerSize => self.player_size = (self.player_size + 1) % PLAYER_SIZES.len(),
             SettingId::SubLang => self.settings_sub_lang = (self.settings_sub_lang + 1) % (LANGUAGES.len() + 1),
             SettingId::AudioOutput => self.audio_output = (self.audio_output + 1) % AUDIO_OUTPUTS.len(),
             SettingId::AudioLang => self.settings_audio_lang = (self.settings_audio_lang + 1) % (LANGUAGES.len() + 1),
@@ -3475,6 +3543,7 @@ impl AppState {
             ("menu_sounds", n(self.menu_sounds)),
             ("update_notice", json::boolean(self.update_on)),
             ("update_latest", json::s(&self.update_latest)),
+            ("update_news", json::array(self.update_news.iter().map(|r| json::s(r)).collect())),
             ("update_hidden", json::s(&self.update_hidden)),
             ("update_checked", json::num(self.update_checked as f64)),
             ("sub_size", json::s(self.sub_preset.label())),
@@ -3490,7 +3559,9 @@ impl AppState {
             ("prefer_dv", json::boolean(self.settings_prefer_dv)),
             ("hdr", json::boolean(self.settings_hdr)),
             ("hdr_nits", n(HDR_PEAKS[self.hdr_peak % HDR_PEAKS.len()])),
-            ("hdr_only", json::boolean(self.settings_hdr_only)),
+            ("source_range", n(self.source_range)),
+            ("menu_size", n(self.menu_size)),
+            ("player_size", n(self.player_size)),
             ("sub_lang", n(self.settings_sub_lang)),
             ("audio_language", n(self.settings_audio_lang)),
             ("audio_output", n(self.audio_output)),
@@ -3547,6 +3618,7 @@ impl AppState {
         self.update_on = flag("update_notice", true);
         let version = |k: &str| v.get(k).and_then(Value::as_str).filter(|t| version_of(t).is_some()).map(String::from).unwrap_or_default();
         self.update_latest = version("update_latest");
+        self.update_news = v.get("update_news").and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).take(4).map(String::from).collect()).unwrap_or_default();
         self.update_hidden = version("update_hidden");
         self.update_checked = v.get("update_checked").and_then(Value::as_f64).unwrap_or(0.0) as i64;
         self.menu_sounds = num("menu_sounds").filter(|&i| i < MENU_SOUNDS.len()).unwrap_or(self.menu_sounds);
@@ -3569,7 +3641,10 @@ impl AppState {
         self.settings_prefer_dv = flag("prefer_dv", self.settings_prefer_dv);
         self.settings_hdr = flag("hdr", self.settings_hdr);
         self.hdr_peak = num("hdr_nits").and_then(|n| HDR_PEAKS.iter().position(|&p| p == n)).unwrap_or(0);
-        self.settings_hdr_only = flag("hdr_only", self.settings_hdr_only);
+        // Up to 0.14.8 there was only a switch for HDR.
+        self.source_range = num("source_range").filter(|&i| i < SOURCE_RANGES.len()).unwrap_or(flag("hdr_only", false) as usize);
+        self.menu_size = num("menu_size").filter(|&i| i < MENU_SIZES.len()).unwrap_or(0);
+        self.player_size = num("player_size").filter(|&i| i < PLAYER_SIZES.len()).unwrap_or(0);
         self.settings_sub_lang = num("sub_lang").filter(|&i| i <= LANGUAGES.len()).unwrap_or(0);
         // Before v0.14.1 "audio_lang" was 0 unless changed; now English is the start.
         self.settings_audio_lang = num("audio_language").or(num("audio_lang").filter(|&i| i > 0)).filter(|&i| i <= LANGUAGES.len()).unwrap_or(1);

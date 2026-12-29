@@ -109,7 +109,14 @@ fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc.to_be_bytes());
 }
 
+fn preview_size() -> usize {
+    std::env::var("NUVIO_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
 fn save_png(path: &str, fb: &[u32]) {
+    // NUVIO_SIZE=1 or 2: the same pictures with everything bigger, in a folder of their own.
+    let bigger = path.replace("/previews/", &format!("/previews/size{}/", preview_size()));
+    let path = if preview_size() > 0 { bigger.as_str() } else { path };
     let mut raw = Vec::with_capacity(H * (W * 3 + 1));
     for y in 0..H {
         raw.push(0u8); // filter: None
@@ -1100,6 +1107,14 @@ fn test_live_sources() {
     back.sidebar_focused = false;
     back.apply_settings_json(st.settings_to_json().as_bytes());
     assert_eq!((back.update_bar(), back.update_checked), (Some("99.1.0"), 1_800_000_000));
+    // What is new: short points only, kept with the version.
+    let news = app::release_news(include_str!("sample_notes.md"));
+    assert_eq!(news, ["Sizes for the menus and the player", "SDR only, for TVs without HDR", "Faster lists with code and links", "A point without bold ends at its first sentence"]);
+    assert!(app::release_news("").is_empty() && app::release_news("- no heading").is_empty() && app::release_news("**What's new**\n- **\n- [x](").len() < 3);
+    st.update_answer(b"{\"tag_name\":\"v99.1.0\",\"body\":\"**What's new**\\r\\n- **One.** More.\\r\\n\\r\\n**Fixes**\\r\\n- Two\"}", 1_800_000_000);
+    assert_eq!(st.update_news, ["One"]);
+    back.apply_settings_json(st.settings_to_json().as_bytes());
+    assert_eq!(back.update_news, ["One"]);
     // It slides in, and is reached with Up from the first row.
     for ms in 0..40 {
         st.update_tick(1000 + ms * 10);
@@ -1330,16 +1345,16 @@ fn run_tests() {
     st.settings_focus = 1;
     st.handle_key(NavKey::Select);
     assert!(st.oled_true_black);
-    st.settings_focus = 4;
+    st.settings_focus = 6;
     st.handle_key(NavKey::Select);
     assert!(st.sub_style.bg_box_opacity > 0);
-    st.settings_focus = 3;
-    st.handle_key(NavKey::Select);
-    assert_eq!(st.sub_color_idx, 1);
     st.settings_focus = 5;
     st.handle_key(NavKey::Select);
+    assert_eq!(st.sub_color_idx, 1);
+    st.settings_focus = 7;
+    st.handle_key(NavKey::Select);
     assert_eq!(st.sub_style.shadow_offset_px, 0);
-    st.settings_focus = 2;
+    st.settings_focus = 4;
     st.handle_key(NavKey::Select);
     assert_eq!(st.sub_preset, subtitles::SubtitleSizePreset::Large);
     // Settings category rail switches with L1/R1; Discover load-more action.
@@ -1455,7 +1470,7 @@ fn run_tests() {
     st.settings_category = 1;
     st.settings_focus = 0;
     st.handle_key(NavKey::Select);
-    st.settings_focus = 5;
+    st.settings_focus = 7;
     st.handle_key(NavKey::Select);
     assert!(st.settings_dirty);
     st.settings_sub_lang = 1;
@@ -1480,13 +1495,40 @@ fn run_tests() {
     assert!(app::language_matches(1, "eng") && app::language_matches(1, "en-US"));
     assert!(!app::language_matches(0, "eng") && !app::language_matches(1, "fre"));
 
+    // Sizes and the source filter, and the switch that was there before it.
+    let mut old = AppState::new();
+    old.apply_settings_json(br#"{"hdr_only":true,"menu_size":9}"#);
+    assert_eq!((old.source_range, old.menu_zoom(), old.player_zoom()), (1, 100, 100));
+    let cols = old.discover_columns();
+    (old.source_range, old.menu_size, old.player_size) = (2, 2, 1);
+    assert!(old.discover_columns() < cols);
+    let mut same = AppState::new();
+    same.apply_settings_json(old.settings_to_json().as_bytes());
+    assert_eq!((same.source_range, same.menu_zoom(), same.player_zoom()), (2, 120, 125));
+    for size in [100, 110, 120, 125, 150] {
+        gfx::set_zoom(size);
+        let (w, h) = gfx::canvas(size);
+        assert!(gfx::zp(w) >= gfx::WIDTH && gfx::zp(h) >= gfx::HEIGHT);
+        let mut fb = vec![0u32; gfx::WIDTH * gfx::HEIGHT];
+        gfx::fill_rect(&mut fb, 0, 0, w, h, 0xFFFF_FFFF);
+        assert!(fb.iter().all(|&p| p == 0xFFFF_FFFF), "gap at {}", size);
+        // Whatever is asked for, nothing may land outside.
+        gfx::fill_rounded(&mut fb, w - 5, h - 5, 400, 400, 50, 1);
+        gfx::draw_spinner(&mut fb, w, h, 64, 700, 0xFFFF_FFFF);
+    }
+    gfx::set_zoom(100);
+
     // 9. Stream preferences and next episode.
-    st.settings_hdr_only = true;
+    st.source_range = 1;
     st.settings_prefer_dv = true;
     st.sort_order = SortOrder::SizeAsc;
     st.set_streams(sample_streams());
     assert!(st.streams[0].is_dv());
     assert_eq!(st.filtered_stream_indices().len(), 3);
+    st.source_range = 2;
+    assert!(st.filtered_stream_indices().iter().all(|&i| !st.streams[i].is_hdr()));
+    assert_eq!(st.filtered_stream_indices().len(), 2);
+    st.source_range = 1;
     st.streams.retain(|s| !s.is_hdr());
     assert_eq!(st.filtered_stream_indices().len(), 2);
     st.detail_meta_idx = 0;
@@ -1577,6 +1619,10 @@ fn render_previews() {
     state.home_row = 1;
     state.home_col = 0;
     state.status_line.clear();
+    (state.menu_size, state.player_size) = (preview_size(), preview_size());
+    if preview_size() > 0 {
+        std::fs::create_dir_all(format!("/work/previews/size{}", preview_size())).unwrap();
+    }
     gfx::render_app(&mut fb, &state, &mut images);
     save_png("/work/previews/home.png", &fb);
     {
@@ -1765,7 +1811,7 @@ fn render_previews() {
         e.runtime = len;
         e.released = day.into();
     }
-    state.detail_scroll = 1000;
+    state.detail_scroll = gfx::canvas(state.menu_zoom()).1 - 80;
     gfx::render_app(&mut fb, &state, &mut images);
     save_png("/work/previews/detail_series.png", &fb);
     println!("rendered /work/previews/detail_series.png");
@@ -1795,7 +1841,7 @@ fn render_previews() {
         state.anim = 0;
     }
     state.detail_section = DetailSection::Tabs;
-    state.detail_scroll = 1720;
+    state.detail_scroll = gfx::canvas(state.menu_zoom()).1 + 640;
     state.detail_tab = 1;
     gfx::render_app(&mut fb, &state, &mut images);
     save_png("/work/previews/detail_more.png", &fb);
@@ -1891,6 +1937,7 @@ fn render_previews() {
 
     state.screen = Screen::Home;
     state.update_latest = String::from("0.99.0");
+    state.update_news = app::release_news(include_str!("sample_notes.md"));
     for (open, focus, info, name) in [(1000, 0, false, "home_update"), (1000, 2, false, "home_update_close"), (1000, 1, false, "home_update_get"), (250, 0, false, "home_update_slide"), (1000, 1, true, "home_update_info")] {
         (state.update_open, state.update_focus, state.update_info) = (open, focus, info);
         gfx::render_app(&mut fb, &state, &mut images);
@@ -1956,6 +2003,7 @@ fn render_previews() {
 
     // Player OSD + Netflix subtitle preview over a real backdrop.
     let hero = &state.metas[0].clone();
+    gfx::set_zoom(state.player_zoom());
     gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
     let style = subtitles::SubtitleStyle::netflix_default();
     let osd = gfx::PlayerOsd {

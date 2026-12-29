@@ -1,5 +1,15 @@
 # Changes
 
+## 0.14.9
+
+- Menu size and Player size in Settings, Appearance: Normal, Large and Extra large. Text stays sharp. Signing in,
+  profiles and the Usenet page keep their size.
+- The player's title, times and track names are as big as on Android TV. They were about half of that.
+- Settings, Playback: "Picture output" is HDR or SDR only, for a TV without HDR. This was the "HDR output" switch.
+  "Sources to show" is All, HDR only or SDR only.
+- The update banner says in a few words what is new, and the short list is shown while the update downloads.
+- Descriptions in Settings use the whole width, so most are no longer cut off.
+
 ## 0.14.8
 
 - Nuvio RS can update itself. The banner on Home now has "Update now": it downloads the new version, checks it, and

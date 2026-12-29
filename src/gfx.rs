@@ -5,6 +5,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::app::{AppState, DetailSection, Screen, SettingKind, ShiftState, SidebarItem, UpdateStage, kb_span, KB_COLS, SEARCH_KB, URL_KB};
 use crate::font::{
@@ -20,6 +21,51 @@ use crate::theme::*;
 
 pub const WIDTH: usize = 1920;
 pub const HEIGHT: usize = 1080;
+
+/// Size of everything that is drawn, in percent. Screens are laid out on a canvas that is
+/// smaller when things are bigger; the functions that touch pixels bring it to the real size,
+/// so text stays sharp.
+static ZOOM: AtomicU32 = AtomicU32::new(100);
+
+pub fn set_zoom(percent: usize) {
+    ZOOM.store(percent.clamp(100, 200) as u32, Ordering::Relaxed);
+}
+
+pub fn zoom() -> usize {
+    ZOOM.load(Ordering::Relaxed) as usize
+}
+
+/// Width and height of the canvas at a size. Rounded up: the last row must reach the edge.
+pub fn canvas(percent: usize) -> (usize, usize) {
+    ((WIDTH * 100 + percent - 1) / percent, (HEIGHT * 100 + percent - 1) / percent)
+}
+
+fn lw() -> usize {
+    canvas(zoom()).0
+}
+
+fn lh() -> usize {
+    canvas(zoom()).1
+}
+
+/// Canvas to screen.
+#[inline]
+pub fn zp(v: usize) -> usize {
+    let z = zoom();
+    if z == 100 { v } else { v.saturating_mul(z).saturating_add(50) / 100 }
+}
+
+fn zi(v: i32) -> i32 {
+    if v < 0 { -(zp(v.unsigned_abs() as usize) as i32) } else { zp(v as usize) as i32 }
+}
+
+/// Edges are rounded, not sizes, so neighbours still touch. Nothing thins out to zero.
+#[inline]
+fn zr(x: usize, y: usize, w: usize, h: usize) -> (usize, usize, usize, usize) {
+    let (x0, y0) = (zp(x), zp(y));
+    let side = |a: usize, n: usize, a0: usize| if n == 0 { 0 } else { (zp(a.saturating_add(n)) - a0).max(1) };
+    (x0, y0, side(x, w, x0), side(y, h, y0))
+}
 
 // Compatibility color aliases used by older callers/tests.
 pub const COLOR_OLED_BLACK: u32 = C_BLACK;
@@ -71,6 +117,7 @@ fn row_inset(dy: usize, h: usize, r: usize) -> usize {
 }
 
 pub fn fill_rect(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: u32) {
+    let (x, y, w, h) = zr(x, y, w, h);
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 {
         return;
     }
@@ -87,6 +134,7 @@ pub fn fill_rect(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: 
 }
 
 fn fill_rect_alpha(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: u32, alpha: u8) {
+    let (x, y, w, h) = zr(x, y, w, h);
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 || alpha == 0 {
         return;
     }
@@ -103,6 +151,8 @@ fn fill_rect_alpha(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color
 }
 
 pub fn fill_rounded(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, r_in: usize, color: u32) {
+    let (x, y, w, h) = zr(x, y, w, h);
+    let r_in = zp(r_in);
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 {
         return;
     }
@@ -133,6 +183,8 @@ fn fill_rounded_alpha(
     color: u32,
     alpha: u8,
 ) {
+    let (x, y, w, h) = zr(x, y, w, h);
+    let r_in = zp(r_in);
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 || alpha == 0 {
         return;
     }
@@ -163,6 +215,8 @@ fn stroke_rounded(
     t: usize,
     color: u32,
 ) {
+    let (x, y, w, h) = zr(x, y, w, h);
+    let (r_in, t) = (zp(r_in), zp(t));
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 || t == 0 {
         return;
     }
@@ -210,6 +264,8 @@ fn fill_round_gradient(
     c1: u32,
     diagonal: bool,
 ) {
+    let (x, y, w, h) = zr(x, y, w, h);
+    let r_in = zp(r_in);
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 {
         return;
     }
@@ -246,6 +302,7 @@ fn fade_vertical(
     a_start: u8,
     a_end: u8,
 ) {
+    let (x, y, w, h) = zr(x, y, w, h);
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 {
         return;
     }
@@ -276,6 +333,7 @@ fn fade_horizontal(
     a_start: u8,
     a_end: u8,
 ) {
+    let (x, y, w, h) = zr(x, y, w, h);
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 {
         return;
     }
@@ -296,6 +354,7 @@ fn fade_horizontal(
 }
 
 fn fill_circle(fb: &mut [u32], cx: usize, cy: usize, r: usize, color: u32) {
+    let (cx, cy, r) = (zp(cx), zp(cy), zp(r));
     if r == 0 {
         return;
     }
@@ -319,6 +378,7 @@ fn fill_circle(fb: &mut [u32], cx: usize, cy: usize, r: usize, color: u32) {
 }
 
 fn stroke_circle(fb: &mut [u32], cx: usize, cy: usize, r: usize, t: usize, color: u32) {
+    let (cx, cy, r, t) = (zp(cx), zp(cy), zp(r), zp(t));
     if r == 0 || t == 0 {
         return;
     }
@@ -360,6 +420,7 @@ fn fill_triangle(
     cy: i32,
     color: u32,
 ) {
+    let (ax, ay, bx, by, cx, cy) = (zi(ax), zi(ay), zi(bx), zi(by), zi(cx), zi(cy));
     let minx = ax.min(bx).min(cx).max(0);
     let maxx = ax.max(bx).max(cx).min(WIDTH as i32 - 1);
     let miny = ay.min(by).min(cy).max(0);
@@ -393,6 +454,7 @@ fn line_thick(
     radius: i32,
     color: u32,
 ) {
+    let (x0, y0, x1, y1, radius) = (zi(x0), zi(y0), zi(x1), zi(y1), zi(radius));
     let r2 = radius * radius;
     let minx = x0.min(x1) - radius;
     let maxx = x0.max(x1) + radius;
@@ -732,6 +794,8 @@ fn blit_cover(
     r_in: usize,
     dim_pct: u8,
 ) {
+    let (x, y, w, h) = zr(x, y, w, h);
+    let r_in = zp(r_in);
     if fb.len() < WIDTH * HEIGHT || tex.w == 0 || tex.h == 0 || w == 0 || h == 0 {
         return;
     }
@@ -967,7 +1031,9 @@ const RAIL_W_EXPANDED: usize = 392; // 196dp legacyExpandedWidth
 const ROOT_INSET: usize = 108; // 54dp sidebarContentOffset
 const ROOT_PAD_X: usize = 96; // 48dp screen padding
 const ROOT_X: usize = ROOT_INSET + ROOT_PAD_X; // 204
-const ROOT_R: usize = WIDTH - ROOT_PAD_X; // 1824
+fn root_r() -> usize {
+    lw() - ROOT_PAD_X // 1824
+}
 
 // Nuvio typography (Type.kt) at 1080p/2x.
 const FS_DISPLAY_L: f32 = 96.0; // 48sp bold
@@ -1017,6 +1083,7 @@ fn sp(v: f32) -> f32 {
 // ---------------------------------------------------------------------------
 
 fn blend_stops_h(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: u32, stops: &[(f32, u8)]) {
+    let (x, y, w, h) = zr(x, y, w, h);
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 || stops.is_empty() {
         return;
     }
@@ -1037,6 +1104,7 @@ fn blend_stops_h(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: 
 }
 
 fn blend_stops_v(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: u32, stops: &[(f32, u8)]) {
+    let (x, y, w, h) = zr(x, y, w, h);
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 || stops.is_empty() {
         return;
     }
@@ -1214,6 +1282,7 @@ fn blit_contain(
     center_x: bool,
     center_y: bool,
 ) {
+    let (x, y, w, h) = zr(x, y, w, h);
     if fb.len() < WIDTH * HEIGHT || tex.w == 0 || tex.h == 0 || w == 0 || h == 0 {
         return;
     }
@@ -1286,6 +1355,7 @@ fn blit_contain(
 
 /// Draw a white-silhouette PNG asset tinted with `color` (Nuvio raw SVG icons pre-rendered).
 fn blit_icon_tinted(fb: &mut [u32], tex: &Texture, x: usize, y: usize, w: usize, h: usize, color: u32) {
+    let (x, y, w, h) = zr(x, y, w, h);
     if fb.len() < WIDTH * HEIGHT || tex.w == 0 || tex.h == 0 || w == 0 || h == 0 {
         return;
     }
@@ -1355,6 +1425,8 @@ fn blit_cover_align(
     dim_pct: u8,
     top_end: bool,
 ) {
+    let (x, y, w, h) = zr(x, y, w, h);
+    let r_in = zp(r_in);
     if fb.len() < WIDTH * HEIGHT || tex.w == 0 || tex.h == 0 || w == 0 || h == 0 {
         return;
     }
@@ -1451,7 +1523,7 @@ fn hero_media_image(fb: &mut [u32], images: &mut ImageStore, url: &str, seed: &s
             return;
         }
     }
-    let vis_w = w.min(WIDTH.saturating_sub(x));
+    let vis_w = w.min(lw().saturating_sub(x));
     if vis_w > 0 {
         let (c0, c1) = fallback_palette(seed);
         fill_round_gradient(fb, x, y, vis_w, h, 0, c0, c1, true);
@@ -1490,7 +1562,7 @@ fn draw_sidebar(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
     let expanded = state.sidebar_focused;
     let w = if expanded { RAIL_W_EXPANDED } else { RAIL_W_COLLAPSED };
     // Drawer surface: NuvioTheme.colors.Background, padding 12dp.
-    fill_rect(fb, 0, 0, w, HEIGHT, p.background);
+    fill_rect(fb, 0, 0, w, lh(), p.background);
     let pad = dp(12.0);
 
     if expanded {
@@ -1501,7 +1573,7 @@ fn draw_sidebar(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
             text_center(fb, w / 2, wy + dp(8.0), label, FS_TITLE_L, p.text_primary, WEIGHT_BOLD);
         }
         // Local service status kept inside the expanded rail bounds (never clipped).
-        let sy = HEIGHT.saturating_sub(pad + dp(14.0));
+        let sy = lh().saturating_sub(pad + dp(14.0));
         fill_circle(fb, pad + 10, sy + 10, 5, if state.streambuf_ok { p.success } else { p.error });
         text(fb, pad + 24, sy, "Proxy :8787", FS_LABEL_S, p.text_tertiary, WEIGHT_MEDIUM);
         let rx = w.saturating_sub(pad + 118);
@@ -1510,14 +1582,15 @@ fn draw_sidebar(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
     }
 
     // Menu Column: items of 52dp, centered vertically + 28dp offset. More than on the TV, so a little closer.
-    let item_h = dp(48.0);
     let gap = dp(6.0);
     let n = SidebarItem::ALL.len();
+    let top = dp(84.0); // below the logo
+    let item_h = dp(48.0).min(lh().saturating_sub(top + dp(30.0)) / n - gap);
     let item_w = if expanded { dp(148.0) } else { dp(48.0) };
     let item_x = pad + dp(12.0);
     let total = n * item_h + (n - 1) * gap;
-    let inner_h = HEIGHT.saturating_sub(pad * 2);
-    let y0 = pad + inner_h.saturating_sub(total) / 2 + dp(26.0);
+    let inner_h = lh().saturating_sub(pad * 2);
+    let y0 = (pad + inner_h.saturating_sub(total) / 2 + dp(26.0)).min(lh().saturating_sub(total + dp(26.0)));
     for (i, item) in SidebarItem::ALL.iter().enumerate() {
         let iy = y0 + i * (item_h + gap);
         let active = item.screen() == state.screen;
@@ -1575,9 +1648,16 @@ fn draw_sidebar(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
 // Home — ModernHomeContent / ModernHeroScene / HeroTitleBlock / ModernRowSection
 // ---------------------------------------------------------------------------
 
-const HOME_ROWS_VIEWPORT: usize = 562; // 52% of 540dp at 2x
-const HOME_ROWS_Y: usize = HEIGHT - HOME_ROWS_VIEWPORT; // 518
-const HOME_HERO_H: usize = 594; // (540 - 280.8 + 24 + 14)dp * 2
+fn home_rows_viewport() -> usize {
+    // 52% of 540dp at 2x. Bigger: a row of posters with its title still has to fit.
+    (562 * lh() / HEIGHT).max(530)
+}
+fn home_rows_y() -> usize {
+    lh() - home_rows_viewport() // 518
+}
+fn home_hero_h() -> usize {
+    home_rows_y() + 76 // (540 - 280.8 + 24 + 14)dp * 2
+}
 
 fn continue_watching_progress(mi: usize) -> f32 {
     match mi % 4 {
@@ -1728,10 +1808,10 @@ fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pale
     let hero = &state.metas[hero_idx];
 
     // ModernHeroMediaLayer: aligned TopEnd, offset x=+56dp, width 72% of screen, height heroBackdropHeight.
-    let hero_w = round_usize(WIDTH as f32 * 0.72); // 1382
-    let hero_x = WIDTH - hero_w + dp(56.0); // 650
+    let hero_w = round_usize(lw() as f32 * 0.72); // 1382
+    let hero_x = lw() - hero_w + dp(56.0); // 650
     let bg_url = if !hero.background.is_empty() { hero.background.as_str() } else { hero.poster.as_str() };
-    hero_media_image(fb, images, bg_url, &hero.id, hero_x, 0, hero_w, HOME_HERO_H, 0);
+    hero_media_image(fb, images, bg_url, &hero.id, hero_x, 0, hero_w, home_hero_h(), 0);
 
     // ModernHeroGradientLayer (non-fullscreen): horizontal fade 0..45% of media width, then bottom strip 82%..100%.
     let fade_w = round_usize((hero_w as f32) * 0.45);
@@ -1741,27 +1821,27 @@ fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pale
         hero_x,
         0,
         fade_w,
-        HOME_HERO_H,
+        home_hero_h(),
         bg_rgb,
         &[(0.0, 255), (0.22, 219), (0.46, 143), (0.76, 41), (1.0, 0)],
     );
-    let strip_y = round_usize((HOME_HERO_H as f32) * 0.82);
+    let strip_y = round_usize((home_hero_h() as f32) * 0.82);
     blend_stops_v(
         fb,
         hero_x,
         strip_y,
         hero_w,
-        HOME_HERO_H - strip_y,
+        home_hero_h() - strip_y,
         bg_rgb,
         &[(0.0, 0), (0.40, 64), (0.75, 166), (1.0, 255)],
     );
     // Below hero: root background.
-    fill_rect(fb, 0, HOME_HERO_H, WIDTH, HEIGHT - HOME_HERO_H, p.background);
+    fill_rect(fb, 0, home_hero_h(), lw(), lh() - home_hero_h(), p.background);
 
     // HeroTitleBlock: BottomStart padding start 52dp, bottom rowsViewport + 16dp, width 42%.
     let hx = ROOT_INSET + dp(52.0); // 212
-    let block_w = round_usize((WIDTH - ROOT_INSET) as f32 * 0.42); // 761
-    let block_bottom = HEIGHT - (HOME_ROWS_VIEWPORT + dp(16.0)); // 486
+    let block_w = round_usize((lw() - ROOT_INSET) as f32 * 0.42); // 761
+    let block_bottom = lh() - (home_rows_viewport() + dp(16.0)); // 486
 
     let title_spacing = dp(8.0 * 0.92); // 14.7 -> 15
     let desc_px = sp(14.0 * 0.90); // 25.2
@@ -1769,7 +1849,7 @@ fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pale
     let desc_lines = if hero.description.is_empty() {
         Vec::new()
     } else {
-        wrap_lines(&hero.description, desc_px, WEIGHT_REGULAR, block_w, 4)
+        wrap_lines(&hero.description, desc_px, WEIGHT_REGULAR, block_w, if zoom() > 100 { 3 } else { 4 })
     };
 
     // Secondary metadata row content (Nuvio ModernHeroSecondaryMeta).
@@ -1800,7 +1880,8 @@ fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pale
     let has_secondary_row = show_imdb_secondary || has_secondary_badge || !secondary_details.is_empty();
 
     // Logo box: 100dp height, max 220dp width, min 100dp; text fallback headlineLarge * .92.
-    let logo_h = dp(100.0);
+    let below = title_spacing * 3 + LH_LABEL_M + hero_badge_h() + desc_lines.len() * desc_lh;
+    let logo_h = dp(100.0).min(block_bottom.saturating_sub(dp(12.0) + below));
     let logo_w = block_w.min(dp(220.0));
     let title_px = sp(28.0 * 0.92);
     let title_lh = sp(36.0 * 0.92) as usize;
@@ -1909,7 +1990,7 @@ fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pale
     // When a lower row is focused The bringIntoViewSpec anchors it at 40dp inset inside viewport.
     let row_x = ROOT_INSET + dp(52.0);
     let start_row = state.home_row.min(state.home_rows.len().saturating_sub(1));
-    let mut ry = HOME_ROWS_Y;
+    let mut ry = home_rows_y();
     let cw_post = round_usize((126.0 * 0.84 * 1.08) * SCALE); // 229
     let ch_post = cw_post * 3 / 2; // 343 (2:3 poster)
     let cw_cw = round_usize((126.0 * 1.24 * 1.34) * SCALE); // 419
@@ -1920,13 +2001,13 @@ fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pale
         let row = &state.home_rows[ri];
         // Row title: titleMedium SemiBold, padding start 52dp, bottom 14dp.
         let title_y = ry;
-        if title_y + LH_TITLE_M > HEIGHT - 44 {
+        if title_y + LH_TITLE_M > lh() - 44 {
             break;
         }
-        let title = truncate_fit(&row.title, FS_TITLE_M, WEIGHT_SEMIBOLD, ROOT_R - row_x);
+        let title = truncate_fit(&row.title, FS_TITLE_M, WEIGHT_SEMIBOLD, root_r() - row_x);
         text(fb, row_x, title_y, &title, FS_TITLE_M, p.text_primary, WEIGHT_SEMIBOLD);
         let content_y = title_y + LH_TITLE_M + dp(14.0);
-        if content_y >= HEIGHT {
+        if content_y >= lh() {
             break;
         }
         let is_cw = row.key.contains("continue");
@@ -1934,7 +2015,7 @@ fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pale
         let row_focus = !state.sidebar_focused && state.update_focus == 0 && state.home_row == ri;
         let mut cx = row_x;
         // Scroll horizontal LazyRow to keep focused column visible.
-        let visible_cols = ((ROOT_R + 100 - row_x + item_gap) / (card_w + item_gap)).max(1);
+        let visible_cols = ((root_r() + 100 - row_x + item_gap) / (card_w + item_gap)).max(1);
         let first_col = if state.home_col >= visible_cols {
             state.home_col + 1 - visible_cols
         } else {
@@ -1942,7 +2023,7 @@ fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pale
         };
         let mut drew_any = false;
         for ci in first_col..row.indices.len() {
-            if cx + card_w > WIDTH + dp(48.0) {
+            if cx + card_w > lw() + dp(48.0) {
                 break;
             }
             let mi = row.indices[ci];
@@ -1965,7 +2046,7 @@ fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pale
             LH_TITLE_M + dp(14.0) + card_h + dp(8.0) + LH_TITLE_M + dp(2.0) + LH_LABEL_M
         };
         ry += row_h + row_gap;
-        if ry >= HEIGHT {
+        if ry >= lh() {
             break;
         }
     }
@@ -2000,7 +2081,7 @@ fn draw_discover(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &
     background_fill(fb, state, p);
     // DiscoverScreen: padding(top = 16dp); DiscoverSection padding horizontal 48dp.
     let x0 = ROOT_X;
-    let content_w = ROOT_R - x0;
+    let content_w = root_r() - x0;
     text(fb, x0, dp(16.0), "Discover", FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
     let mut y = dp(16.0) + LH_HEADLINE_M + dp(12.0); // DiscoverSection spacedBy(md = 12dp)
 
@@ -2074,7 +2155,7 @@ fn draw_discover(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &
     let focus_row = state.discover_idx / cols;
     let grid_y = y;
     // Scroll so focused row remains in viewport (simple page window of rows).
-    let rows_visible = ((HEIGHT.saturating_sub(grid_y)) / (item_h + vgap)).max(1);
+    let rows_visible = ((lh().saturating_sub(grid_y)) / (item_h + vgap)).max(1);
     let first_row = if focus_row >= rows_visible {
         focus_row + 1 - rows_visible
     } else {
@@ -2083,7 +2164,7 @@ fn draw_discover(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &
     let total_rows = (items.len() + cols - 1) / cols.max(1);
     for r in first_row..(first_row + rows_visible + 1).min(total_rows) {
         let ry = grid_y + (r - first_row) * (item_h + vgap);
-        if ry >= HEIGHT {
+        if ry >= lh() {
             break;
         }
         for c in 0..cols {
@@ -2108,7 +2189,7 @@ fn draw_discover(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &
         let opts = &options[idx];
         let fx = x0 + idx * (fw + gap);
         let item_h = LH_BODY_L + dp(12.0);
-        let visible = opts.len().min(((HEIGHT - 80).saturating_sub(menu_y) / item_h).max(1));
+        let visible = opts.len().min(((lh() - 80).saturating_sub(menu_y) / item_h).max(1));
         let first = (state.discover_option + 1).saturating_sub(visible);
         let dh = visible * item_h + dp(12.0);
         fill_rounded(fb, fx, menu_y, fw, dh, dp(14.0), p.background_card);
@@ -2142,7 +2223,7 @@ fn draw_discover(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &
 
 /// The text field on top of both search views (SearchInputField).
 fn draw_search_field(fb: &mut [u32], state: &AppState, y: usize, p: &Palette) {
-    let w = ROOT_R - ROOT_X;
+    let w = root_r() - ROOT_X;
     let h = dp(56.0);
     fill_rounded(fb, ROOT_X, y, w, h, dp(12.0), p.background_card);
     stroke_rounded(fb, ROOT_X, y, w, h, dp(12.0), 2, alpha(p.divider, 0xCC));
@@ -2174,8 +2255,8 @@ fn draw_search_results(fb: &mut [u32], state: &AppState, images: &mut ImageStore
         y += dp(56.0) + GAP;
     }
     if rows.is_empty() && state.search_pending == 0 {
-        let cx = (ROOT_X + ROOT_R) / 2;
-        let cy = HEIGHT / 2 - 60;
+        let cx = (ROOT_X + root_r()) / 2;
+        let cy = lh() / 2 - 60;
         stroke_circle(fb, cx - 4, cy - 90, dp(20.0), 5, p.text_tertiary);
         line_thick(fb, cx as i32 + 26, cy as i32 - 60, cx as i32 + 46, cy as i32 - 40, 6, p.text_tertiary);
         let (title, sub) = if state.catalogs.iter().any(|c| c.searchable) {
@@ -2187,20 +2268,20 @@ fn draw_search_results(fb: &mut [u32], state: &AppState, images: &mut ImageStore
         text_center(fb, cx, cy + LH_TITLE_L + dp(4.0), sub, FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
         return;
     }
-    let fits = (WIDTH - ROOT_X) / (CARD_W + GAP);
+    let fits = (lw() - ROOT_X) / (CARD_W + GAP);
     for (n, &ri) in rows.iter().enumerate().skip(at) {
-        if y + HEAD_H >= HEIGHT {
+        if y + HEAD_H >= lh() {
             return;
         }
         let row = &state.search_rows[ri];
-        let title = truncate_fit(&row.title, FS_HEADLINE_M, WEIGHT_SEMIBOLD, ROOT_R - ROOT_X);
+        let title = truncate_fit(&row.title, FS_HEADLINE_M, WEIGHT_SEMIBOLD, root_r() - ROOT_X);
         text(fb, ROOT_X, y, &title, FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
         let from = format!("from {}", row.addon);
         text(fb, ROOT_X, y + LH_HEADLINE_M + 8, &from, FS_LABEL_M, p.text_tertiary, WEIGHT_MEDIUM);
         let first = (row.col + 1).saturating_sub(fits);
         for (c, &mi) in row.indices.iter().enumerate().skip(first) {
             let x = ROOT_X + (c - first) * (CARD_W + GAP);
-            if x >= WIDTH {
+            if x >= lw() {
                 break;
             }
             if let Some(meta) = state.metas.get(mi) {
@@ -2213,14 +2294,14 @@ fn draw_search_results(fb: &mut [u32], state: &AppState, images: &mut ImageStore
     // Skeleton rows while add-ons are still answering.
     if state.search_pending > 0 {
         for _ in 0..if rows.is_empty() { 2 } else { 1 } {
-            if y + HEAD_H >= HEIGHT {
+            if y + HEAD_H >= lh() {
                 return;
             }
             fill_rounded(fb, ROOT_X, y + 12, dp(180.0), dp(20.0), dp(6.0), p.background_card);
             fill_rounded(fb, ROOT_X, y + LH_HEADLINE_M + 12, dp(80.0), dp(10.0), dp(5.0), p.background_card);
             for c in 0..8 {
                 let x = ROOT_X + c * (CARD_W + GAP);
-                if x < WIDTH {
+                if x < lw() {
                     fill_rounded(fb, x, y + HEAD_H, CARD_W, CARD_H, dp(12.0), p.background_card);
                 }
             }
@@ -2241,7 +2322,7 @@ fn draw_recent_searches(fb: &mut [u32], state: &AppState, x: usize, y: usize, w:
         let line = truncate_fit(label, FS_LABEL_L, WEIGHT_MEDIUM, bw - dp(32.0));
         text(fb, bx + dp(16.0), by + (h - LH_LABEL_L) / 2, &line, FS_LABEL_L, p.text_primary, WEIGHT_MEDIUM);
     };
-    text(fb, x, y + (dp(40.0) - LH_TITLE_M) / 2, "Recent searches", FS_TITLE_M, p.text_primary, WEIGHT_MEDIUM);
+    text(fb, x, y + (dp(40.0) - LH_TITLE_M) / 2, if zoom() > 100 { "Recent" } else { "Recent searches" }, FS_TITLE_M, p.text_primary, WEIGHT_MEDIUM);
     let cw = text_width_px("Clear history", FS_LABEL_L, WEIGHT_MEDIUM) + dp(32.0) + 2;
     button(fb, x + w - cw, y, cw, "Clear history", focus == Some(0));
     for (i, q) in state.recent_searches.iter().enumerate() {
@@ -2257,7 +2338,7 @@ fn draw_search(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
         return;
     }
     let x0 = ROOT_X;
-    let content_w = ROOT_R - x0;
+    let content_w = root_r() - x0;
     let _ = content_w;
     text(fb, x0, dp(16.0), "Search", FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
     let field_y = dp(16.0) + LH_HEADLINE_M + dp(12.0);
@@ -2265,7 +2346,7 @@ fn draw_search(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
     draw_search_field(fb, state, field_y, p);
 
     let top = field_y + field_h + dp(16.0);
-    let kw = dp(440.0); // 880
+    let kw = (dp(440.0) * (lw() - ROOT_X) / (WIDTH - ROOT_X)).min(dp(440.0)); // 880
     let kx = x0;
     let kh = dp(290.0);
     fill_rounded(fb, kx, top, kw, kh, dp(16.0), p.panel);
@@ -2273,9 +2354,9 @@ fn draw_search(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
     text(fb, kx + dp(24.0), top + dp(16.0), "ON-SCREEN KEYBOARD", FS_LABEL_M, p.text_tertiary, WEIGHT_SEMIBOLD);
 
     let cols = KB_COLS;
-    let key_w = dp(37.0);
-    let key_h = dp(32.0);
     let kgap = dp(4.0);
+    let key_w = ((kw - dp(30.0) + kgap) / cols - kgap).min(dp(37.0));
+    let key_h = dp(32.0);
     let grid_w = cols * key_w + (cols - 1) * kgap;
     let gx = kx + (kw.saturating_sub(grid_w)) / 2;
     let gy = top + dp(54.0);
@@ -2284,8 +2365,8 @@ fn draw_search(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
 
     // Results panel: poster grid of live search results.
     let rx = kx + kw + dp(14.0);
-    let rw = ROOT_R - rx;
-    let rh = HEIGHT.saturating_sub(top + dp(32.0));
+    let rw = root_r() - rx;
+    let rh = lh().saturating_sub(top + dp(32.0));
     fill_rounded(fb, rx, top, rw, rh, dp(16.0), p.panel);
     stroke_rounded(fb, rx, top, rw, rh, dp(16.0), 2, alpha(p.divider, 0xCC));
     if state.shows_recent_searches() {
@@ -2485,8 +2566,8 @@ fn draw_source_chips(fb: &mut [u32], state: &AppState, x: usize, y: usize, w: us
     }
     // Whatever runs past the edge is painted over with what was there before.
     let edge = x + w;
-    let rows = y..y + h + 2;
-    let saved: Vec<Vec<u32>> = rows.clone().map(|r| fb[r * WIDTH + edge..(r + 1) * WIDTH].to_vec()).collect();
+    let (edge_px, rows) = (zp(edge).min(WIDTH), zp(y)..zp(y + h + 2));
+    let saved: Vec<Vec<u32>> = rows.clone().map(|r| fb[r * WIDTH + edge_px..(r + 1) * WIDTH].to_vec()).collect();
     let mut cx = x;
     for (i, (name, status, cw)) in chips.iter().enumerate().skip(first) {
         if cx >= edge {
@@ -2515,7 +2596,7 @@ fn draw_source_chips(fb: &mut [u32], state: &AppState, x: usize, y: usize, w: us
         cx += cw + gap;
     }
     for (r, old) in rows.zip(saved.iter()) {
-        fb[r * WIDTH + edge..(r + 1) * WIDTH].copy_from_slice(old);
+        fb[r * WIDTH + edge_px..(r + 1) * WIDTH].copy_from_slice(old);
     }
 }
 
@@ -2547,9 +2628,7 @@ fn draw_stream_skeletons(fb: &mut [u32], x: usize, top: usize, w: usize, bottom:
                 let d = ((col - x) as i32 - head).abs();
                 if d < band {
                     let a = ((band - d) * 26 / band) as u32;
-                    for row in ry + 2..ry + rh - 2 {
-                        straight_blend_px(&mut fb[row * WIDTH + col], (a << 24) | 0x00FF_FFFF);
-                    }
+                    ov_rect(fb, col, ry + 2, 1, rh - 4, (a << 24) | 0x00FF_FFFF);
                 }
             }
         }
@@ -2561,7 +2640,7 @@ fn draw_streams(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
     let meta = match state.current_detail_meta() {
         Some(m) => m,
         None => {
-            text_center(fb, WIDTH / 2, HEIGHT / 2, "No title selected", FS_TITLE_L, p.text_primary, WEIGHT_SEMIBOLD);
+            text_center(fb, lw() / 2, lh() / 2, "No title selected", FS_TITLE_L, p.text_primary, WEIGHT_SEMIBOLD);
             return;
         }
     };
@@ -2578,16 +2657,16 @@ fn draw_streams(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
         if !bg_url.is_empty() {
             images.ensure(bg_url);
             if let Some(tex) = images.get(bg_url) {
-                blit_cover_align(fb, tex, 0, 0, WIDTH, HEIGHT, 0, 0, true);
+                blit_cover_align(fb, tex, 0, 0, lw(), lh(), 0, 0, true);
             }
         }
-        fill_rect_alpha(fb, 0, 0, WIDTH, HEIGHT, p.background, 128);
+        fill_rect_alpha(fb, 0, 0, lw(), lh(), p.background, 128);
         blend_stops_h(
             fb,
             0,
             0,
-            WIDTH,
-            HEIGHT,
+            lw(),
+            lh(),
             p.background & 0x00FF_FFFF,
             &[(0.0, 255), (0.15, 216), (0.30, 102), (0.50, 38), (0.70, 102), (0.85, 216), (1.0, 255)],
         );
@@ -2596,7 +2675,7 @@ fn draw_streams(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
     }
 
     // LeftContentSection: weight 0.4 = 768px, padding start 48dp, end 24dp; Column fillMaxWidth(0.8f).
-    let left_w = round_usize(WIDTH as f32 * 0.4); // 768
+    let left_w = round_usize(lw() as f32 * 0.4); // 768
     let lx0 = dp(48.0);
     let inner_w = left_w.saturating_sub(dp(48.0) + dp(24.0));
     let col_w = round_usize(inner_w as f32 * 0.8);
@@ -2637,7 +2716,7 @@ fn draw_streams(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
             col_h += lh + dp(4.0);
         }
     }
-    let mut ly = HEIGHT.saturating_sub(col_h) / 2;
+    let mut ly = lh().saturating_sub(col_h) / 2;
     let logo_failed = meta.logo.is_empty() || {
         images.ensure(&meta.logo);
         images.get(&meta.logo).is_none()
@@ -2663,12 +2742,12 @@ fn draw_streams(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
 
     // RightStreamSection: weight 0.6 = 1152px at x=768; padding 48dp all sides.
     let rx = left_w;
-    let rw = WIDTH - rx;
+    let rw = lw() - rx;
     let pad = dp(48.0);
     let card_x = rx + pad;
     let card_y = pad;
     let card_w = rw.saturating_sub(pad * 2);
-    let card_h = HEIGHT.saturating_sub(pad * 2);
+    let card_h = lh().saturating_sub(pad * 2);
     fill_rounded_alpha(fb, card_x, card_y, card_w, card_h, dp(16.0), p.background_card, 158);
     let inner_pad = dp(16.0);
     let ix = card_x + inner_pad;
@@ -2734,11 +2813,11 @@ fn draw_detail_hero(fb: &mut [u32], state: &AppState, images: &mut ImageStore, m
     let key = format!("{} {} {:x} {}", ready, state.detail_meta_idx, p.background, bg_url);
     // While the next picture loads, the old one stays.
     if jump || (fx.key != key && (ready || images.has_failed(bg_url) || bg_url.is_empty())) {
-        hero_media_image(fb, images, bg_url, &meta.id, 0, 0, WIDTH, HEIGHT, 0);
+        hero_media_image(fb, images, bg_url, &meta.id, 0, 0, lw(), lh(), 0);
         let bg_rgb = p.background & 0x00FF_FFFF;
-        blend_stops_h(fb, 0, 0, WIDTH, HEIGHT, bg_rgb, &[(0.0, 235), (0.28, 200), (0.52, 90), (0.80, 12), (1.0, 0)]);
-        blend_stops_v(fb, 0, HEIGHT / 3, WIDTH, HEIGHT - HEIGHT / 3, bg_rgb, &[(0.0, 0), (0.45, 130), (0.78, 225), (1.0, 255)]);
-        fill_rect(fb, 0, HEIGHT - 2, WIDTH, 2, p.background);
+        blend_stops_h(fb, 0, 0, lw(), lh(), bg_rgb, &[(0.0, 235), (0.28, 200), (0.52, 90), (0.80, 12), (1.0, 0)]);
+        blend_stops_v(fb, 0, lh() / 3, lw(), lh() - lh() / 3, bg_rgb, &[(0.0, 0), (0.45, 130), (0.78, 225), (1.0, 255)]);
+        fill_rect(fb, 0, lh() - 2, lw(), 2, p.background);
         fx.set_scene(&key, &fb[..WIDTH * HEIGHT], now, jump);
     }
     fx.backdrop(now);
@@ -2746,8 +2825,8 @@ fn draw_detail_hero(fb: &mut [u32], state: &AppState, images: &mut ImageStore, m
 
     // HeroContentSection: full height 540dp, Column bottom aligned padding start/end 48dp bottom 16dp.
     let x0 = dp(48.0);
-    let content_w = WIDTH - dp(96.0);
-    let bottom_y = HEIGHT - 54; // keep clear of the controller helper bar
+    let content_w = lw() - dp(96.0);
+    let bottom_y = lh() - 54; // keep clear of the controller helper bar
     let is_series = meta.media_type == MediaType::Series;
 
     // MetaInfoRow heights.
@@ -2825,14 +2904,14 @@ fn draw_detail_hero(fb: &mut [u32], state: &AppState, images: &mut ImageStore, m
         let y = cy;
         let fit = truncate_fit(&credit, FS_LABEL_L, WEIGHT_MEDIUM, syn_w);
         text(fb, x0, y, &fit, FS_LABEL_L, p.text_secondary, WEIGHT_MEDIUM);
-        fx.credit.show(fb, &fx.base, WIDTH, x0, y, syn_w + dp(8.0), LH_LABEL_L + dp(4.0), shown);
+        fx.credit.show(fb, &fx.base, WIDTH, zp(x0), zp(y), zp(syn_w + dp(8.0)), zp(LH_LABEL_L + dp(4.0)), shown);
     }
     let (sy, shown) = fx.story.go(&meta.description, at, now, 120, rise, jump, &mut moving);
     at += syn_h;
     if !syn_lines.is_empty() {
         let y = sy;
         let _ = draw_wrapped_lines(fb, x0, y, &syn_lines, syn_px, syn_lh, p.text_primary, WEIGHT_REGULAR);
-        fx.story.show(fb, &fx.base, WIDTH, x0, y, syn_w + dp(8.0), syn_lines.len() * syn_lh + dp(4.0), shown);
+        fx.story.show(fb, &fx.base, WIDTH, zp(x0), zp(y), zp(syn_w + dp(8.0)), zp(syn_lines.len() * syn_lh + dp(4.0)), shown);
     }
 
     // MetaInfoRow.
@@ -2871,7 +2950,7 @@ fn draw_detail_hero(fb: &mut [u32], state: &AppState, images: &mut ImageStore, m
         let _ = imdb_label(fb, mx, y + (LH_LABEL_L - LH_LABEL_M) / 2, &meta.imdb_rating, p.text_secondary, dp(30.0));
     }
     if !told.is_empty() {
-        fx.info.show(fb, &fx.base, WIDTH, x0, y, content_w, primary_h, shown);
+        fx.info.show(fb, &fx.base, WIDTH, zp(x0), zp(y), zp(content_w), zp(primary_h), shown);
     }
     let told = if has_secondary { format!("{}|{}|{}", age, status_badge, secondary_items.join("|")) } else { String::new() };
     let (by, shown) = fx.badges.go(&told, at, now, 240, rise, jump, &mut moving);
@@ -2896,7 +2975,7 @@ fn draw_detail_hero(fb: &mut [u32], state: &AppState, images: &mut ImageStore, m
             text(fb, sx, y + dp(4.0), item, FS_LABEL_M, p.text_primary, WEIGHT_REGULAR);
             sx += text_width_px(item, FS_LABEL_M, WEIGHT_REGULAR) + dp(12.0);
         }
-        fx.badges.show(fb, &fx.base, WIDTH, x0, y, content_w, secondary_h + dp(2.0), shown);
+        fx.badges.show(fb, &fx.base, WIDTH, zp(x0), zp(y), zp(content_w), zp(secondary_h + dp(2.0)), shown);
     }
 
     // The buttons lead; the name or logo keeps its distance to them.
@@ -2914,7 +2993,7 @@ fn draw_detail_hero(fb: &mut [u32], state: &AppState, images: &mut ImageStore, m
         }
         y += dp(8.0);
     }
-    fx.logo.show(fb, &fx.base, WIDTH, x0, head_y, content_w, head_h, shown);
+    fx.logo.show(fb, &fx.base, WIDTH, zp(x0), zp(head_y), zp(content_w), zp(head_h), shown);
 
     // Buttons row.
     let action = if is_series {
@@ -2974,7 +3053,7 @@ fn draw_detail_hero(fb: &mut [u32], state: &AppState, images: &mut ImageStore, m
         draw_icon(fb, 6, bx + dp(20.0) + dp(9.0), py + btn_h / 2, dp(18.0), tr_fg);
         text(fb, bx + dp(20.0) + dp(18.0) + dp(8.0), py + (btn_h.saturating_sub(LH_LABEL_L)) / 2, "Trailer", FS_LABEL_L, tr_fg, WEIGHT_SEMIBOLD);
         let o = dp(4.0);
-        fx.trailer.show(fb, &fx.base, WIDTH, bx - o, py - o, tr_w + o * 2, btn_h + o * 2, shown);
+        fx.trailer.show(fb, &fx.base, WIDTH, zp(bx - o), zp(py - o), zp(tr_w + o * 2), zp(btn_h + o * 2), shown);
     }
     fx.moving |= moving;
     images.hero = fx;
@@ -2984,7 +3063,7 @@ fn draw_detail_below_hero(fb: &mut [u32], state: &AppState, images: &mut ImageSt
     // Sections below the full-screen hero: Season tabs, Episodes row, Cast / More Like This.
     let is_series = meta.media_type == MediaType::Series;
     let x0 = dp(48.0);
-    let content_w = WIDTH - dp(96.0);
+    let content_w = lw() - dp(96.0);
 
     let to_screen = |doc_y: usize| -> i32 { base_doc_y + doc_y as i32 };
 
@@ -2993,7 +3072,7 @@ fn draw_detail_below_hero(fb: &mut [u32], state: &AppState, images: &mut ImageSt
         // Season tabs row.
         let tabs_y = doc_y + dp(16.0);
         let sy = to_screen(tabs_y);
-        if sy > -(dp(32.0) as i32) && sy < HEIGHT as i32 {
+        if sy > -(dp(32.0) as i32) && sy < lh() as i32 {
             let seasons = meta.seasons();
             let mut tx = x0;
             for &season in &seasons {
@@ -3022,7 +3101,7 @@ fn draw_detail_below_hero(fb: &mut [u32], state: &AppState, images: &mut ImageSt
         let ey = to_screen(ep_y);
         let card_w = dp(320.0);
         let card_h = dp(207.0);
-        if ey > -(card_h as i32) && ey < HEIGHT as i32 {
+        if ey > -(card_h as i32) && ey < lh() as i32 {
             let eps = meta.episodes_in_season(state.detail_season);
             let focus_ep = state.detail_episode_idx.min(eps.len().saturating_sub(1));
             let visible_cols = ((content_w + dp(16.0)) / (card_w + dp(16.0))).max(1);
@@ -3031,7 +3110,7 @@ fn draw_detail_below_hero(fb: &mut [u32], state: &AppState, images: &mut ImageSt
             let mut slot = 0usize;
             for ei in first..eps.len() {
                 let cx = x0 + slot * step;
-                if cx >= WIDTH {
+                if cx >= lw() {
                     break;
                 }
                 slot += 1;
@@ -3102,7 +3181,7 @@ fn draw_detail_below_hero(fb: &mut [u32], state: &AppState, images: &mut ImageSt
     // PeopleSectionTabs (Cast / More Like This).
     let tabs_doc = doc_y + dp(24.0);
     let ptabs_y = to_screen(tabs_doc);
-    if ptabs_y > -(dp(40.0) as i32) && ptabs_y < HEIGHT as i32 {
+    if ptabs_y > -(dp(40.0) as i32) && ptabs_y < lh() as i32 {
         let on_tabs = state.detail_section == DetailSection::Tabs;
         let tabs = state.detail_tabs();
         let mut tx = x0;
@@ -3133,7 +3212,7 @@ fn draw_detail_below_hero(fb: &mut [u32], state: &AppState, images: &mut ImageSt
     // Cast row (circular avatars + names).
     let cast_doc = doc_y;
     let cast_y = to_screen(cast_doc);
-    if state.current_tab() == 0 && cast_y < HEIGHT as i32 && cast_y >= 0 {
+    if state.current_tab() == 0 && cast_y < lh() as i32 && cast_y >= 0 {
         let people = state.cast_list();
         let mut cx = x0;
         let first = panel_first(state.detail_cast_idx, people.len(), 8);
@@ -3169,7 +3248,7 @@ fn draw_detail_below_hero(fb: &mut [u32], state: &AppState, images: &mut ImageSt
         }
     }
     // More Like This row (poster cards 2:3, same dimensions as Home catalog row).
-    if state.current_tab() == 1 && cast_y < HEIGHT as i32 {
+    if state.current_tab() == 1 && cast_y < lh() as i32 {
         let cw = round_usize((126.0 * 0.84 * 1.08) * SCALE);
         let ch = cw * 3 / 2;
         if cast_y >= 0 {
@@ -3197,7 +3276,7 @@ fn draw_detail(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
         draw_detail_hero(fb, state, images, meta, p);
     } else {
         // Scrolled below hero: draw sections positioned via base_doc_y = 1080 - scroll.
-        let base_doc_y = HEIGHT as i32 - state.detail_scroll as i32;
+        let base_doc_y = lh() as i32 - state.detail_scroll as i32;
         draw_detail_below_hero(fb, state, images, meta, p, base_doc_y);
     }
 }
@@ -3215,7 +3294,7 @@ fn draw_addons(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
     }
     // AddonManagerScreen: content padding horizontal 36dp, vertical 28dp; Column spaced 20dp.
     let x0 = ROOT_INSET + dp(36.0); // 180
-    let content_w = WIDTH - x0 - dp(36.0); // 1668
+    let content_w = lw() - x0 - dp(36.0); // 1668
     let mut y = dp(28.0);
     text(fb, x0, y, "Add-ons", FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
     y += LH_HEADLINE_M + dp(20.0);
@@ -3254,7 +3333,7 @@ fn draw_addons(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
     let row_gap = dp(12.0);
     let add_h = dp(62.0);
     // Scroll window so focused row remains visible.
-    let avail_bottom = HEIGHT - dp(24.0);
+    let avail_bottom = lh() - dp(24.0);
     let focus_h = if focus == state.addons.len() { add_h } else { row_h };
     let focus_top_est = y + focus * (row_h + row_gap);
     let scroll = if focus_top_est + focus_h > avail_bottom {
@@ -3268,7 +3347,7 @@ fn draw_addons(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
             Some(v) => v,
             None => continue,
         };
-        if row_y + row_h <= y || row_y >= HEIGHT {
+        if row_y + row_h <= y || row_y >= lh() {
             row_y += row_h + row_gap;
             continue;
         }
@@ -3321,7 +3400,7 @@ fn draw_addons(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
 
     // Add add-on by URL row.
     let add_i = state.addons.len();
-    if add_i >= focus.saturating_sub(8) && row_y < HEIGHT && row_y + add_h > y {
+    if add_i >= focus.saturating_sub(8) && row_y < lh() && row_y + add_h > y {
         let focused = !state.sidebar_focused && focus == add_i;
         fill_rounded(fb, x0, row_y, content_w, add_h, card_r, p.background_card);
         if focused {
@@ -3343,7 +3422,7 @@ fn draw_files(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pal
     background_fill(fb, state, p);
     let f = &state.files;
     let x0 = ROOT_INSET + dp(36.0);
-    let w = WIDTH - x0 - dp(36.0);
+    let w = lw() - x0 - dp(36.0);
     let mut y = dp(28.0);
     text(fb, x0, y, &truncate_fit(&f.heading(), FS_HEADLINE_M, WEIGHT_SEMIBOLD, w - dp(80.0)), FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
     y += LH_HEADLINE_M;
@@ -3376,7 +3455,7 @@ fn draw_files(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pal
 
     let row_h = dp(62.0);
     let step = row_h + dp(8.0);
-    let visible = ((HEIGHT - dp(32.0) - y) / step).max(1);
+    let visible = ((lh() - dp(32.0) - y) / step).max(1);
     let first = f.idx.saturating_sub(visible / 2).min(f.items.len().saturating_sub(visible));
     for (n, i) in f.items.iter().enumerate().skip(first).take(visible) {
         fill_rounded(fb, x0, y, w, row_h, dp(12.0), p.background_card);
@@ -3424,11 +3503,11 @@ fn draw_files(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pal
 fn draw_library(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Palette) {
     background_fill(fb, state, p);
     let x0 = ROOT_X;
-    let content_w = ROOT_R - x0;
+    let content_w = root_r() - x0;
     let mut y = dp(16.0);
     text(fb, x0, y, "Library", FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
     let source = if state.account_signed_in { "NUVIO" } else { "LOCAL" };
-    text_right(fb, ROOT_R, y + dp(8.0), source, FS_LABEL_L, p.text_tertiary, WEIGHT_MEDIUM);
+    text_right(fb, root_r(), y + dp(8.0), source, FS_LABEL_L, p.text_tertiary, WEIGHT_MEDIUM);
     y += LH_HEADLINE_M + dp(12.0);
 
     let sort = crate::share::LibrarySort::ALL[state.library_sort % 4].label();
@@ -3463,7 +3542,7 @@ fn draw_library(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
     let cw = (content_w - hgap * (cols - 1)) / cols.max(1);
     let ch = cw * 3 / 2;
     let step = ch + dp(8.0) + LH_TITLE_M + dp(2.0) + LH_LABEL_M + dp(16.0);
-    let visible = ((HEIGHT - y) / step).max(1);
+    let visible = ((lh() - y) / step).max(1);
     let first = (state.library_idx / cols + 1).saturating_sub(visible);
     for (n, &i) in view.iter().enumerate().skip(first * cols).take((visible + 1) * cols) {
         let (r, c) = (n / cols - first, n % cols);
@@ -3482,20 +3561,20 @@ fn draw_update_banner(fb: &mut [u32], state: &AppState, images: &ImageStore, p: 
     }
     let h = dp(76.0);
     let left = 1.0 - state.update_open as f32 / 1000.0;
-    let open = (h as f32 * (1.0 - left * left * left)) as usize;
-    let under = fb[..WIDTH * h].to_vec();
+    let h_px = zp(h);
+    let open = (h_px as f32 * (1.0 - left * left * left)) as usize;
+    let under = fb[..WIDTH * h_px].to_vec();
     fb.copy_within(0..WIDTH * (HEIGHT - open), WIDTH * open);
-    fill_rect(fb, 0, 0, WIDTH, h, p.background_elevated);
-    fill_rect(fb, 0, h - dp(1.0), WIDTH, dp(1.0), p.divider);
+    fill_rect(fb, 0, 0, lw(), h, p.background_elevated);
+    fill_rect(fb, 0, h - dp(1.0), lw(), dp(1.0), p.divider);
     let pad = dp(32.0);
     icon_art(fb, images, "asset:icon_update", pad, (h - dp(28.0)) / 2, dp(28.0), p.text_primary);
     let tx = pad + dp(40.0);
     let ty = (h - LH_TITLE_M - dp(2.0) - LH_BODY_S) / 2;
     text(fb, tx, ty, &format!("Nuvio RS v{}", state.update_latest), FS_TITLE_M, p.text_primary, WEIGHT_SEMIBOLD);
-    text(fb, tx, ty + LH_TITLE_M + dp(2.0), if state.update_stage == UpdateStage::Ready { "Close Nuvio to install it" } else { "Update available" }, FS_BODY_S, p.text_secondary, WEIGHT_REGULAR);
 
     let (r, cy) = (dp(22.0), h / 2);
-    let cx = WIDTH - pad - r;
+    let cx = lw() - pad - r;
     let on = state.update_focus == 2;
     fill_circle(fb, cx, cy, r, if on { p.secondary } else { p.background_card });
     if on {
@@ -3508,27 +3587,64 @@ fn draw_update_banner(fb: &mut [u32], state: &AppState, images: &ImageStore, p: 
     let bh = LH_LABEL_L + dp(20.0);
     let (bx, by) = (cx - r - dp(12.0) - bw, (h - bh) / 2);
     fill_rounded(fb, bx, by, bw, bh, bh / 2, p.secondary);
+    // What it brings, in the room left of the button.
+    let news = format!("New: {}", state.update_news.join("  \u{b7}  "));
+    let under_title = truncate_fit(
+        match state.update_stage {
+            UpdateStage::Ready => "Close Nuvio to install it",
+            _ if state.update_news.is_empty() => "Update available",
+            _ => &news,
+        },
+        FS_BODY_S,
+        WEIGHT_REGULAR,
+        bx.saturating_sub(tx + dp(20.0)),
+    );
+    text(fb, tx, ty + LH_TITLE_M + dp(2.0), &under_title, FS_BODY_S, p.text_secondary, WEIGHT_REGULAR);
     if state.update_focus == 1 {
         stroke_rounded(fb, bx - dp(4.0), by - dp(4.0), bw + dp(8.0), bh + dp(8.0), bh / 2 + dp(4.0), dp(2.0), p.focus_ring);
     }
     text_center(fb, bx + bw / 2, by + dp(10.0), label, FS_LABEL_L, p.on_secondary, WEIGHT_SEMIBOLD);
-    if open < h {
-        fb[WIDTH * open..WIDTH * h].copy_from_slice(&under[..WIDTH * (h - open)]);
+    if open < h_px {
+        fb[WIDTH * open..WIDTH * h_px].copy_from_slice(&under[..WIDTH * (h_px - open)]);
     }
 }
 
 /// Downloads the new version and says when to close the app. Without that: where to get it.
 fn draw_update_info(fb: &mut [u32], state: &AppState, p: &Palette) {
-    fill_rect_alpha(fb, 0, 0, WIDTH, HEIGHT, C_BLACK, 170);
+    fill_rect_alpha(fb, 0, 0, lw(), lh(), C_BLACK, 170);
     let failed = matches!(state.update_stage, UpdateStage::Failed(_));
-    let (w, h) = (dp(520.0), if failed { dp(396.0) } else { dp(196.0) });
-    let (x, y) = ((WIDTH - w) / 2, (HEIGHT - h) / 2);
+    let w = dp(520.0);
+    // Short lines on what is new, while it downloads.
+    let mut news: Vec<(bool, String)> = Vec::new();
+    if !failed {
+        for n in &state.update_news {
+            for (i, l) in wrap_lines(n, FS_BODY_M, WEIGHT_REGULAR, w - dp(100.0), 2).into_iter().enumerate() {
+                news.push((i == 0, l));
+            }
+        }
+    }
+    let news_h = if news.is_empty() { 0 } else { LH_TITLE_M + news.len() * (LH_BODY_M + dp(2.0)) + dp(20.0) };
+    let h = if failed { dp(396.0) } else if news_h > 0 { dp(176.0) + news_h } else { dp(196.0) };
+    let (x, y) = ((lw() - w) / 2, lh().saturating_sub(h) / 2);
     fill_rounded(fb, x, y, w, h, dp(20.0), p.background_elevated);
     stroke_rounded(fb, x, y, w, h, dp(20.0), 2, alpha(p.divider, 0xAA));
-    let cx = WIDTH / 2;
+    let cx = lw() / 2;
     let mut ty = y + dp(24.0);
     text_center(fb, cx, ty, &format!("Nuvio RS v{}", state.update_latest), FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
     ty += LH_HEADLINE_M + dp(6.0);
+    if !news.is_empty() {
+        let nx = x + dp(40.0);
+        text(fb, nx, ty, "What's new", FS_TITLE_S, p.text_tertiary, WEIGHT_MEDIUM);
+        ty += LH_TITLE_M;
+        for (first, l) in &news {
+            if *first {
+                fill_circle(fb, nx + dp(3.0), ty + LH_BODY_M / 2, dp(2.5), p.secondary);
+            }
+            text(fb, nx + dp(16.0), ty, l, FS_BODY_M, p.text_primary, WEIGHT_REGULAR);
+            ty += LH_BODY_M + dp(2.0);
+        }
+        ty += dp(20.0);
+    }
     let mut line = |fb: &mut [u32], t: &str| {
         text_center(fb, cx, ty, t, FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
         ty += LH_BODY_M;
@@ -3565,14 +3681,14 @@ fn draw_update_info(fb: &mut [u32], state: &AppState, p: &Palette) {
 }
 
 fn draw_trailer(fb: &mut [u32], state: &AppState, p: &Palette) {
-    fill_rect_alpha(fb, 0, 0, WIDTH, HEIGHT, C_BLACK, 170);
+    fill_rect_alpha(fb, 0, 0, lw(), lh(), C_BLACK, 170);
     let link = state.trailer_link();
     let w = dp(520.0);
     let h = if link.is_some() { dp(360.0) } else { dp(140.0) };
-    let (x, y) = ((WIDTH - w) / 2, (HEIGHT - h) / 2);
+    let (x, y) = ((lw() - w) / 2, (lh() - h) / 2);
     fill_rounded(fb, x, y, w, h, dp(20.0), p.background_elevated);
     stroke_rounded(fb, x, y, w, h, dp(20.0), 2, alpha(p.divider, 0xAA));
-    let cx = WIDTH / 2;
+    let cx = lw() / 2;
     let mut ty = y + dp(24.0);
     text_center(fb, cx, ty, "Trailer", FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
     ty += LH_HEADLINE_M + dp(6.0);
@@ -3633,7 +3749,7 @@ fn draw_keys(fb: &mut [u32], keys: &[&str], at: (usize, usize), size: (usize, us
 fn draw_addon_input(fb: &mut [u32], state: &AppState, p: &Palette) {
     background_fill(fb, state, p);
     let x0 = ROOT_X;
-    let content_w = ROOT_R - x0;
+    let content_w = root_r() - x0;
     text(fb, x0, dp(24.0), "Add add-on by URL", FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
     text(fb, x0, dp(24.0) + LH_HEADLINE_M + dp(8.0), "Paste or type the manifest base URL, then press R2", FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
     let fy = dp(24.0) + LH_HEADLINE_M + dp(8.0) + LH_BODY_M + dp(16.0);
@@ -3666,7 +3782,7 @@ fn draw_addon_input(fb: &mut [u32], state: &AppState, p: &Palette) {
 fn draw_usenet_setup(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Palette) {
     background_fill(fb, state, p);
     let x0 = ROOT_X;
-    let content_w = ROOT_R - x0;
+    let content_w = root_r() - x0;
     let title_y = dp(20.0);
     text(fb, x0, title_y, "Built-in Usenet", FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
     let subtitle_y = title_y + dp(32.0) + dp(4.0);
@@ -3691,7 +3807,7 @@ fn draw_usenet_setup(fb: &mut [u32], state: &AppState, images: &mut ImageStore, 
 
     // Left panel: Provider & Connection (translated SettingsGroupCard style).
     let left_w = dp(500.0);
-    let panel_h = HEIGHT - body_y - dp(24.0);
+    let panel_h = lh() - body_y - dp(24.0);
     fill_rounded(fb, x0, body_y, left_w, panel_h, dp(18.0), p.background_card);
     stroke_rounded(fb, x0, body_y, left_w, panel_h, dp(18.0), 2, alpha(p.divider, 0x99));
     let pad = dp(20.0);
@@ -3814,11 +3930,17 @@ fn draw_settings_row(
     let has_sub = !subtitle.is_empty();
     let h = (pad_y * 2 + if has_sub { LH_BODY_L + 2 + LH_BODY_S } else { LH_BODY_L }).max(dp(62.0));
     settings_row_bg(fb, x, y, w, h, focused, p);
-    let title_fit = truncate_fit(title, FS_BODY_L, WEIGHT_REGULAR, w.saturating_sub(pad_x * 2 + dp(300.0)));
+    // Room for what is on the right.
+    let taken = match (toggle, value) {
+        (Some(_), _) => dp(90.0),
+        (None, "") => dp(170.0),
+        (None, v) => text_width_px(v, FS_LABEL_L, WEIGHT_MEDIUM).min(dp(260.0)) + dp(50.0),
+    };
+    let title_fit = truncate_fit(title, FS_BODY_L, WEIGHT_REGULAR, w.saturating_sub(pad_x * 2 + taken));
     text(fb, x + pad_x, y + (h.saturating_sub(if has_sub { LH_BODY_L + 2 + LH_BODY_S } else { LH_BODY_L })) / 2, &title_fit, FS_BODY_L, p.text_primary, WEIGHT_REGULAR);
     if has_sub {
         let sub_y = y + pad_y + LH_BODY_L + 2;
-        let sub_fit = wrap_lines(subtitle, FS_BODY_S, WEIGHT_REGULAR, w.saturating_sub(pad_x * 2 + dp(300.0)), 1);
+        let sub_fit = wrap_lines(subtitle, FS_BODY_S, WEIGHT_REGULAR, w.saturating_sub(pad_x * 2 + taken), 1);
         if let Some(line) = sub_fit.first() {
             text(fb, x + pad_x, sub_y, line, FS_BODY_S, p.text_secondary, WEIGHT_REGULAR);
         }
@@ -3932,9 +4054,9 @@ fn draw_account(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
     }
     auth_gradient(fb);
     let pane_w = dp(460.0);
-    let pane_x = WIDTH - pane_w;
-    fill_rect_alpha(fb, pane_x, 0, pane_w, HEIGHT, C_WHITE, 6);
-    fill_rect_alpha(fb, pane_x, 0, 2, HEIGHT, C_WHITE, 18);
+    let pane_x = lw() - pane_w;
+    fill_rect_alpha(fb, pane_x, 0, pane_w, lh(), C_WHITE, 6);
+    fill_rect_alpha(fb, pane_x, 0, 2, lh(), C_WHITE, 18);
     let signed = state.account_signed_in;
 
     // Brand panel.
@@ -3945,7 +4067,7 @@ fn draw_account(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
     if signed {
         total += dp(18.0) + dp(26.0) + dp(24.0) + LH_TITLE_M + dp(6.0) + LH_BODY_S;
     }
-    let mut y = (HEIGHT - total) / 2;
+    let mut y = (lh() - total) / 2;
     if let Some(tex) = images.get("asset:nuvio_wordmark") {
         blit_contain(fb, tex, bx, y, dp(300.0), dp(60.0), false, true);
     }
@@ -3981,7 +4103,7 @@ fn draw_account(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
     let qr_px = dp(182.0);
     let mut y;
     if signed {
-        y = (HEIGHT - (dp(21.0) + dp(28.0) + dp(84.0) + dp(14.0) + LH_BODY_S + dp(28.0) + btn_total)) / 2;
+        y = (lh() - (dp(21.0) + dp(28.0) + dp(84.0) + dp(14.0) + LH_BODY_S + dp(28.0) + btn_total)) / 2;
         center(fb, y, "Your synced data", sp(15.0), AUTH_TEXT_2, WEIGHT_REGULAR);
         y += dp(21.0) + dp(28.0);
         let x = cx - inner / 2;
@@ -4000,7 +4122,7 @@ fn draw_account(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
         let timer = left > 0 && left < 7200;
         let info_h = dp(18.0) + LH_BODY_M + dp(10.0) + dp(32.0) + dp(6.0) + LH_BODY_S;
         // The prompt bar takes the bottom 70 px, so the 28dp gaps shrink to 16dp.
-        y = (HEIGHT - 70 - (dp(21.0) * 2 + dp(16.0) + qr_px + info_h + dp(12.0) + dp(18.0) + dp(14.0) + LH_BODY_S + dp(16.0) + btn_total)) / 2;
+        y = (lh() - 70 - (dp(21.0) * 2 + dp(16.0) + qr_px + info_h + dp(12.0) + dp(18.0) + dp(14.0) + LH_BODY_S + dp(16.0) + btn_total)) / 2;
         for line in wrap_lines("Scan the QR code or enter the short code in your browser.", sp(15.0), WEIGHT_REGULAR, inner, 3) {
             center(fb, y, &line, sp(15.0), AUTH_TEXT_2, WEIGHT_REGULAR);
             y += dp(21.0);
@@ -4080,12 +4202,12 @@ fn draw_account(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
 /// ProfileSelectionScreen: logo, heading and a row of round avatars.
 fn draw_profiles(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Palette) {
     let bg = p.background;
-    fill_rect(fb, 0, 0, WIDTH, HEIGHT, bg);
+    fill_rect(fb, 0, 0, lw(), lh(), bg);
     let focus = state.account_profiles.get(state.account_focus);
     if let Some(prof) = focus {
-        blend_stops_v(fb, 0, 0, WIDTH, HEIGHT, prof.color & 0x00FF_FFFF, &[(0.0, 70), (0.45, 26), (0.85, 0), (1.0, 0)]);
+        blend_stops_v(fb, 0, 0, lw(), lh(), prof.color & 0x00FF_FFFF, &[(0.0, 70), (0.45, 26), (0.85, 0), (1.0, 0)]);
     }
-    let cx = WIDTH / 2;
+    let cx = lw() / 2;
     if state.pin_open {
         draw_pin(fb, state, p);
         return;
@@ -4096,7 +4218,7 @@ fn draw_profiles(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &
     let card_h = dp(8.0 + 126.0 + 12.0 + 24.0 + 8.0 + 16.0 + 8.0);
     let head_h = dp(44.0 + 28.0) + LH_HEADLINE_M + dp(12.0) + LH_BODY_M + dp(36.0);
     let shown = rows.clamp(1, 2);
-    let mut y = HEIGHT.saturating_sub(head_h + shown * card_h) / 2;
+    let mut y = lh().saturating_sub(head_h + shown * card_h) / 2;
     if let Some(tex) = images.get("asset:nuvio_wordmark") {
         blit_contain(fb, tex, cx - dp(150.0), y, dp(300.0), dp(44.0), true, true);
     }
@@ -4151,7 +4273,7 @@ fn draw_profiles(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &
 /// ProfilePinOverlay, with a number pad for the controller.
 fn draw_pin(fb: &mut [u32], state: &AppState, p: &Palette) {
     use crate::app::{PIN_KEYS, PIN_LEN};
-    let cx = WIDTH / 2;
+    let cx = lw() / 2;
     let name = state.account_profiles.get(state.account_focus).map_or("", |x| x.name.as_str());
     let mut y = dp(46.0);
     let head = truncate_fit(&format!("Enter your PIN to access {}.", name), FS_HEADLINE_M, WEIGHT_SEMIBOLD, dp(800.0));
@@ -4187,6 +4309,7 @@ fn draw_pin(fb: &mut [u32], state: &AppState, p: &Palette) {
 
 /// Round-capped arc that grows, shrinks and turns once every 2 seconds.
 pub fn draw_spinner(fb: &mut [u32], cx: usize, cy: usize, size: usize, ms: u32, color: u32) {
+    let (cx, cy, size) = (zp(cx), zp(cy), zp(size));
     let half = size / 2;
     if fb.len() < WIDTH * HEIGHT || size < 8 || cx < half || cy < half || cx + half >= WIDTH || cy + half >= HEIGHT {
         return;
@@ -4250,9 +4373,9 @@ pub fn is_busy(state: &AppState) -> bool {
 /// Where the spinner of a blocking request goes on this screen.
 pub fn wait_spot(state: &AppState) -> (usize, usize) {
     match state.screen {
-        Screen::Streams => (WIDTH * 7 / 10, HEIGHT / 2),
-        Screen::Account => (WIDTH / 2, HEIGHT - dp(34.0)),
-        _ => (WIDTH / 2, HEIGHT / 2),
+        Screen::Streams => (lw() * 7 / 10, lh() / 2),
+        Screen::Account => (lw() / 2, lh() - dp(34.0)),
+        _ => (lw() / 2, lh() / 2),
     }
 }
 
@@ -4295,10 +4418,10 @@ impl LoadingScreen {
                 *px = C_BLACK;
             }
             if let Some(tex) = images.get(&self.backdrop) {
-                blit_cover_align(fb, tex, 0, 0, WIDTH, HEIGHT, 0, 0, true);
+                blit_cover_align(fb, tex, 0, 0, lw(), lh(), 0, 0, true);
                 self.has_backdrop = true;
             }
-            blend_stops_v(fb, 0, 0, WIDTH, HEIGHT, 0, &[(0.0, 0x4D), (0.35, 0x99), (0.7, 0xCC), (1.0, 0xE6)]);
+            blend_stops_v(fb, 0, 0, lw(), lh(), 0, &[(0.0, 0x4D), (0.35, 0x99), (0.7, 0xCC), (1.0, 0xE6)]);
             self.base = fb[..WIDTH * HEIGHT].to_vec();
         } else {
             fb[..WIDTH * HEIGHT].copy_from_slice(&self.base);
@@ -4312,12 +4435,13 @@ impl LoadingScreen {
         if let Some(tex) = images.get(&self.logo) {
             let k = if progress.is_some() { 1.0 } else { pulse };
             let (w, h) = ((bw as f32 * k) as usize, (bh as f32 * k) as usize);
-            let (x, y) = ((WIDTH - w) / 2, (HEIGHT - h) / 2);
+            let (x, y) = ((lw() - w) / 2, (lh() - h) / 2);
             blit_contain(fb, tex, x, y, w, h, true, true);
             // Fade (or fill) by mixing the untouched picture back in.
+            let (x, y, w, h) = zr(x, y, w, h);
             let split = progress.map(|f| x + (w as f32 * f.clamp(0.0, 1.0)) as usize);
-            for row in y..y + h {
-                for col in x..x + w {
+            for row in y..(y + h).min(HEIGHT) {
+                for col in x..(x + w).min(WIDTH) {
                     let a = match split {
                         Some(sx) if col < sx => 255,
                         Some(_) => 64,
@@ -4331,29 +4455,29 @@ impl LoadingScreen {
             }
         } else {
             let lines = wrap_lines(&self.title, FS_HEADLINE_M, WEIGHT_SEMIBOLD, dp(700.0), 2);
-            let mut y = (HEIGHT - lines.len() * LH_HEADLINE_M) / 2;
+            let mut y = (lh() - lines.len() * LH_HEADLINE_M) / 2;
             for l in &lines {
-                text_center(fb, WIDTH / 2, y, l, FS_HEADLINE_M, blend_argb(self.base[y * WIDTH + WIDTH / 2] | 0xFF00_0000, C_WHITE, (fade * 255.0) as u8), WEIGHT_SEMIBOLD);
+                text_center(fb, lw() / 2, y, l, FS_HEADLINE_M, blend_argb(self.base[zp(y) * WIDTH + WIDTH / 2] | 0xFF00_0000, C_WHITE, (fade * 255.0) as u8), WEIGHT_SEMIBOLD);
                 y += LH_HEADLINE_M;
             }
             if let Some(f) = progress {
-                let (w, x, y) = (dp(240.0), WIDTH / 2 - dp(120.0), HEIGHT / 2 + dp(150.0));
+                let (w, x, y) = (dp(240.0), lw() / 2 - dp(120.0), lh() / 2 + dp(150.0));
                 ov_rounded(fb, x, y, w, dp(4.0), dp(2.0), 0x33FF_FFFF);
                 ov_rounded(fb, x, y, ((w as f32 * f.clamp(0.0, 1.0)) as usize).max(dp(4.0)), dp(4.0), dp(2.0), 0xD9FF_FFFF);
             }
         }
-        text_center(fb, WIDTH / 2, HEIGHT / 2 + dp(120.0) - LH_LABEL_M / 2, message, FS_LABEL_M, 0xFFB8_B8B8, WEIGHT_MEDIUM);
-        draw_prompts(fb, WIDTH - 64 - prompts_width(&[(&[Pad::Circle], "Cancel")]), HEIGHT - 34, &[(&[Pad::Circle], "Cancel")]);
+        text_center(fb, lw() / 2, lh() / 2 + dp(120.0) - LH_LABEL_M / 2, message, FS_LABEL_M, 0xFFB8_B8B8, WEIGHT_MEDIUM);
+        draw_prompts(fb, lw() - 64 - prompts_width(&[(&[Pad::Circle], "Cancel")]), lh() - 34, &[(&[Pad::Circle], "Cancel")]);
     }
 }
 
 fn draw_debrid_dialog(fb: &mut [u32], state: &AppState, p: &Palette) {
-    fill_rect_alpha(fb, 0, 0, WIDTH, HEIGHT, C_BLACK, 170);
+    fill_rect_alpha(fb, 0, 0, lw(), lh(), C_BLACK, 170);
     let w = dp(620.0);
     let h = if state.debrid_auth.is_some() { dp(430.0) } else { dp(170.0) };
-    let x = (WIDTH - w) / 2;
-    let y = (HEIGHT - h) / 2;
-    let cx = WIDTH / 2;
+    let x = (lw() - w) / 2;
+    let y = (lh() - h) / 2;
+    let cx = lw() / 2;
     fill_rounded(fb, x, y, w, h, dp(20.0), p.background_elevated);
     stroke_rounded(fb, x, y, w, h, dp(20.0), 2, alpha(p.divider, 0xAA));
     let title = if state.debrid_connected { "Disconnect TorBox" } else { "Connect TorBox" };
@@ -4388,12 +4512,12 @@ fn draw_cw_menu(fb: &mut [u32], state: &AppState, p: &Palette) {
         Some((id, focus)) if !options.is_empty() => (state.watch_entry(id).map_or("", |e| e.name.as_str()), *focus),
         _ => return,
     };
-    fill_rect_alpha(fb, 0, 0, WIDTH, HEIGHT, C_BLACK, 153);
+    fill_rect_alpha(fb, 0, 0, lw(), lh(), C_BLACK, 153);
     let (pad, gap, bh) = (dp(24.0), dp(16.0), dp(40.0));
     let w = dp(520.0);
     let h = pad * 2 + dp(28.0) + gap + LH_BODY_M + options.len() * (gap + bh);
-    let x = (WIDTH - w) / 2;
-    let y = (HEIGHT - h) / 2;
+    let x = (lw() - w) / 2;
+    let y = (lh() - h) / 2;
     fill_rounded(fb, x, y, w, h, dp(16.0), p.background_elevated);
     stroke_rounded(fb, x, y, w, h, dp(16.0), 2, C_NEUTRAL_750);
     let iw = w - pad * 2;
@@ -4406,7 +4530,7 @@ fn draw_cw_menu(fb: &mut [u32], state: &AppState, p: &Palette) {
         ty += gap;
         let on = i == focus.min(options.len() - 1);
         fill_rounded(fb, x + pad, ty, iw, bh, bh / 2, if on { p.text_primary } else { p.background_card });
-        text_center(fb, WIDTH / 2, ty + 22, o.label(), FS_LABEL_L, if on { p.background } else { p.text_primary }, WEIGHT_MEDIUM);
+        text_center(fb, lw() / 2, ty + 22, o.label(), FS_LABEL_L, if on { p.background } else { p.text_primary }, WEIGHT_MEDIUM);
         ty += bh;
     }
 }
@@ -4421,20 +4545,20 @@ fn draw_toast(fb: &mut [u32], msg: &str, p: &Palette) {
     let msg = truncate_fit(msg, FS_BODY_M, WEIGHT_MEDIUM, dp(TOAST_MAX_DP));
     let w = text_width_px(&msg, FS_BODY_M, WEIGHT_MEDIUM) + dp(40.0);
     let h = LH_BODY_M + dp(20.0);
-    let x = (WIDTH - w) / 2;
-    let y = HEIGHT - dp(44.0) - h;
+    let x = (lw() - w) / 2;
+    let y = lh() - dp(44.0) - h;
     fill_rounded(fb, x, y, w, h, h / 2, p.modal | 0xFF00_0000);
     stroke_rounded(fb, x, y, w, h, h / 2, 2, alpha(p.divider, 0xCC));
-    text_center(fb, WIDTH / 2, y + dp(10.0), &msg, FS_BODY_M, p.text_primary, WEIGHT_MEDIUM);
+    text_center(fb, lw() / 2, y + dp(10.0), &msg, FS_BODY_M, p.text_primary, WEIGHT_MEDIUM);
 }
 
 fn draw_settings(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Palette) {
     background_fill(fb, state, p);
     // SettingsScreen: padding start/end 32dp, top 24dp, bottom 24dp (relative to root inset box).
     let sx = ROOT_INSET + dp(32.0); // 172
-    let sw = WIDTH - sx - dp(32.0); // 1716
+    let sw = lw() - sx - dp(32.0); // 1716
     let sy = dp(24.0);
-    let sh = HEIGHT - dp(48.0);
+    let sh = lh() - dp(48.0);
     // SettingsWorkspaceSurface: BackgroundElevated, radius 28dp, border hairline, padding 20dp.
     fill_rounded(fb, sx, sy, sw, sh, dp(28.0), p.background_elevated);
     stroke_rounded(fb, sx, sy, sw, sh, dp(28.0), 2, alpha(p.divider, 0xAA));
@@ -4625,12 +4749,14 @@ fn fill_shape(fb: &mut [u32], cx: usize, cy: usize, ext: usize, color: u32, dist
     if fb.len() < WIDTH * HEIGHT {
         return;
     }
+    let z = zoom() as f32 / 100.0;
+    let (cx, cy, ext) = (zp(cx), zp(cy), zp(ext) + 1);
     let ca = (color >> 24) as f32;
     for row in cy.saturating_sub(ext)..(cy + ext).min(HEIGHT) {
         for col in cx.saturating_sub(ext)..(cx + ext).min(WIDTH) {
-            let x = col as f32 + 0.5 - cx as f32;
-            let y = row as f32 + 0.5 - cy as f32;
-            let cov = (0.5 - dist(x, y)).max(0.0).min(1.0);
+            let x = (col as f32 + 0.5 - cx as f32) / z;
+            let y = (row as f32 + 0.5 - cy as f32) / z;
+            let cov = (0.5 - dist(x, y) * z).max(0.0).min(1.0);
             let a = (ca * cov + 0.5) as u32;
             if a > 0 {
                 straight_blend_px(&mut fb[row * WIDTH + col], (a << 24) | (color & 0x00FF_FFFF));
@@ -4902,9 +5028,9 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
         }
     }
     let bg = if state.oled_true_black || state.screen == Screen::Account { C_BLACK } else { p.background };
-    blend_stops_v(fb, 0, HEIGHT - 60, WIDTH, 60, bg, &[(0.0, 0), (0.35, 225), (1.0, 250)]);
-    let x = (WIDTH - 64).saturating_sub(prompts_width(&items));
-    draw_prompts(fb, x, HEIGHT - 26, &items);
+    blend_stops_v(fb, 0, lh() - 60, lw(), 60, bg, &[(0.0, 0), (0.35, 225), (1.0, 250)]);
+    let x = (lw() - 64).saturating_sub(prompts_width(&items));
+    draw_prompts(fb, x, lh() - 26, &items);
 }
 
 // ---------------------------------------------------------------------------
@@ -4926,6 +5052,7 @@ const ICON_ASSETS: [(&str, &[u8]); 10] = [
 ];
 
 pub fn render_app(fb: &mut [u32], state: &AppState, images: &mut ImageStore) {
+    set_zoom(state.screen_zoom());
     if fb.len() < WIDTH * HEIGHT {
         return;
     }
@@ -4963,7 +5090,7 @@ pub fn render_app(fb: &mut [u32], state: &AppState, images: &mut ImageStore) {
         draw_trailer(fb, state, &p);
     }
     if is_busy(state) && !matches!(state.screen, Screen::Account | Screen::Streams) {
-        let (x, y) = if state.screen == Screen::Home { (WIDTH / 2, HEIGHT / 2) } else { (WIDTH - dp(48.0), dp(44.0)) };
+        let (x, y) = if state.screen == Screen::Home { (lw() / 2, lh() / 2) } else { (lw() - dp(48.0), dp(44.0)) };
         draw_spinner(fb, x, y, dp(if state.screen == Screen::Home { 64.0 } else { 40.0 }), state.anim, p.secondary);
     }
     draw_helper_bar(fb, state, &p);
@@ -4980,8 +5107,8 @@ pub fn render_still_bg(fb: &mut [u32], images: &mut ImageStore, url: &str, seed:
     for px in fb.iter_mut() {
         *px = C_BLACK;
     }
-    media_image(fb, images, url, seed, 0, 0, WIDTH, HEIGHT, 0, 26);
-    fade_vertical(fb, 0, 0, WIDTH, HEIGHT, C_BLACK, 40, 80);
+    media_image(fb, images, url, seed, 0, 0, lw(), lh(), 0, 26);
+    fade_vertical(fb, 0, 0, lw(), lh(), C_BLACK, 40, 80);
 }
 
 // ---------------------------------------------------------------------------
@@ -5010,6 +5137,7 @@ pub struct PlayerOsd<'a> {
 }
 
 fn ov_rect(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: u32) {
+    let (x, y, w, h) = zr(x, y, w, h);
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 {
         return;
     }
@@ -5026,6 +5154,8 @@ fn ov_rect(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: u32) {
 }
 
 fn ov_rounded(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, r_in: usize, color: u32) {
+    let (x, y, w, h) = zr(x, y, w, h);
+    let r_in = zp(r_in);
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 {
         return;
     }
@@ -5044,6 +5174,7 @@ fn ov_rounded(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, r_in: usiz
 }
 
 fn ov_fade_v(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, rgb: u32, a_start: u8, a_end: u8) {
+    let (x, y, w, h) = zr(x, y, w, h);
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 {
         return;
     }
@@ -5071,7 +5202,15 @@ pub fn text_px(t: &str, px: f32) -> usize {
     text_width_px(t, px, WEIGHT_REGULAR)
 }
 
+/// `bottom_margin` in screen pixels. Subtitles have a size of their own, so the player's is left out.
 pub fn render_subtitle(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, bottom_margin: usize) {
+    let size = zoom();
+    set_zoom(100);
+    subtitle_lines(fb, line_text, style, bottom_margin);
+    set_zoom(size);
+}
+
+fn subtitle_lines(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, bottom_margin: usize) {
     let px = if style.font_size_1080p > 0 {
         style.font_size_1080p as f32
     } else {
@@ -5087,7 +5226,7 @@ pub fn render_subtitle(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, b
     let mut ty = HEIGHT.saturating_sub(bottom_margin + lh * lines.len());
     for line in &lines {
         let tw = text_width_px(line, px, WEIGHT_SEMIBOLD);
-        let tx = (WIDTH.saturating_sub(tw)) / 2;
+        let tx = (lw().saturating_sub(tw)) / 2;
         if style.bg_box_opacity > 0 {
             let a = style.bg_box_opacity;
             ov_rounded(fb, tx.saturating_sub(16), ty.saturating_sub(2), tw + 32, lh + 2, 8, (a as u32) << 24);
@@ -5095,6 +5234,14 @@ pub fn render_subtitle(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, b
         draw_text_shadow_weight(fb, tx, ty, line, px, style.color_rgba, WEIGHT_SEMIBOLD, style.shadow_offset_px as usize);
         ty += lh;
     }
+}
+
+/// How much of the bottom the open controls take, with some air above the title.
+const OSD_H: usize = 306;
+
+/// Pictures of subtitles stay above this line while the controls are open.
+pub fn osd_top() -> usize {
+    HEIGHT - zp(OSD_H)
 }
 
 /// Renders transparent OSD scrim/content + live subtitles over the existing fb (which
@@ -5106,19 +5253,22 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
     let osd_h = osd.osd_visible;
     if osd_h {
         // Top + bottom scrims
-        ov_fade_v(fb, 0, 0, WIDTH, 180, 0x000000, 150, 0);
-        ov_fade_v(fb, 0, 650, WIDTH, 430, 0x000000, 0, 235);
+        let bottom = lh();
+        ov_fade_v(fb, 0, 0, lw(), 180, 0x000000, 150, 0);
+        ov_fade_v(fb, 0, bottom - 480, lw(), 480, 0x000000, 0, 240);
         let left = 84usize;
-        let right = 1836usize;
+        let right = lw() - 84;
         // Play / pause circle
-        ov_rounded(fb, left, 824, 54, 54, 27, 0xE6FF_FFFF);
-        draw_icon(fb, if osd.paused { 6 } else { 7 }, left + 27, 851, 22, 0xFF10_1012);
-        let tx = left + 74;
-        let title = fit_text(osd.title, 32.0, WEIGHT_SEMIBOLD, right - tx - 280);
-        draw_text_shadow_weight(fb, tx, 818, &title, 32.0, C_WHITE, WEIGHT_SEMIBOLD, 2);
-        if !osd.subtitle.is_empty() {
-            let subline = fit_text(osd.subtitle, 15.0, WEIGHT_REGULAR, right - tx - 20);
-            draw_text_shadow_weight(fb, tx, 860, &subline, 15.0, C_NEUTRAL_200, WEIGHT_REGULAR, 1);
+        let head = bottom - 286;
+        ov_rounded(fb, left, head + 4, 72, 72, 36, 0xE6FF_FFFF);
+        draw_icon(fb, if osd.paused { 6 } else { 7 }, left + 36, head + 40, 28, 0xFF10_1012);
+        let tx = left + 96;
+        let one = osd.subtitle.is_empty();
+        let title = fit_text(osd.title, 40.0, WEIGHT_SEMIBOLD, right - tx - 340);
+        draw_text_shadow_weight(fb, tx, if one { head + 16 } else { head - 6 }, &title, 40.0, C_WHITE, WEIGHT_SEMIBOLD, 2);
+        if !one {
+            let subline = fit_text(osd.subtitle, 28.0, WEIGHT_REGULAR, right - tx - 20);
+            draw_text_shadow_weight(fb, tx, head + 46, &subline, 28.0, C_NEUTRAL_200, WEIGHT_REGULAR, 1);
         }
         // Right badges: codec / HDR / DV / HW
         let hud_u = String::from(osd.hud);
@@ -5140,28 +5290,28 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
         }
         let mut bx = right;
         for b in badges.iter().rev() {
-            let tw = text_width_px(b, 12.0, WEIGHT_SEMIBOLD);
-            let bw = tw + 22;
+            let tw = text_width_px(b, 20.0, WEIGHT_SEMIBOLD);
+            let bw = tw + 28;
             if bx < bw {
                 break;
             }
             let xx = bx.saturating_sub(bw);
-            ov_rounded(fb, xx, 830, bw, 28, 8, 0xB800_0000);
-            draw_text_weight(fb, xx + 11, 836, b, 12.0, 0xFFF5_F7FA, WEIGHT_SEMIBOLD);
+            ov_rounded(fb, xx, head, bw, 40, 10, 0xB800_0000);
+            draw_text_weight(fb, xx + 14, cap_top(head + 20, 20.0), b, 20.0, 0xFFF5_F7FA, WEIGHT_SEMIBOLD);
             bx = xx.saturating_sub(8);
         }
         // Progress bar
-        let bar_y = 948usize;
-        ov_rounded(fb, left, bar_y, right - left, 6, 3, 0x55FF_FFFF);
+        let bar_y = bottom - 184;
+        ov_rounded(fb, left, bar_y, right - left, 8, 4, 0x55FF_FFFF);
         let mut frac = osd.progress;
         if frac < 0.0 { frac = 0.0; } else if frac > 1.0 { frac = 1.0; }
         let fill_w = (((right - left) as f32) * frac) as usize;
-        if fill_w > 6 {
-            ov_rounded(fb, left, bar_y, fill_w, 6, 3, 0xFFFF_FFFF);
+        if fill_w > 8 {
+            ov_rounded(fb, left, bar_y, fill_w, 8, 4, 0xFFFF_FFFF);
         }
         let knob_x = left + fill_w;
-        let kx = knob_x.saturating_sub(8).clamp(0, WIDTH - 16);
-        ov_rounded(fb, kx, bar_y.saturating_sub(5), 16, 16, 8, 0xFFFF_FFFF);
+        let kx = knob_x.saturating_sub(11).clamp(0, lw() - 22);
+        ov_rounded(fb, kx, bar_y - 7, 22, 22, 11, 0xFFFF_FFFF);
         if osd.scrubbing {
             // Target time in a bubble over the knob.
             let tw = text_width_px(osd.position_text, 30.0, WEIGHT_SEMIBOLD);
@@ -5171,14 +5321,14 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
             draw_text_weight(fb, bx + 22, bar_y - 72, osd.position_text, 30.0, 0xFF10_1012, WEIGHT_SEMIBOLD);
         }
         // Times
-        draw_text_shadow_weight(fb, left, 966, osd.position_text, 15.0, C_WHITE, WEIGHT_MEDIUM, 1);
-        let dur_w = text_width_px(osd.duration_text, 15.0, WEIGHT_MEDIUM);
-        draw_text_shadow_weight(fb, right.saturating_sub(dur_w), 966, osd.duration_text, 15.0, C_NEUTRAL_200, WEIGHT_MEDIUM, 1);
+        draw_text_shadow_weight(fb, left, bar_y + 20, osd.position_text, 28.0, C_WHITE, WEIGHT_MEDIUM, 1);
+        let dur_w = text_width_px(osd.duration_text, 28.0, WEIGHT_MEDIUM);
+        draw_text_shadow_weight(fb, right.saturating_sub(dur_w), bar_y + 20, osd.duration_text, 28.0, C_NEUTRAL_200, WEIGHT_MEDIUM, 1);
         // Track info. The technical line is in the log.
-        let hud_line = format!("Audio: {}   ·   Subtitles: {}", osd.audio_label, osd.sub_label);
-        draw_text_shadow_weight(fb, left, 998, &hud_line, 14.0, C_NEUTRAL_200, WEIGHT_REGULAR, 1);
+        let hud_line = fit_text(&format!("Audio: {}   \u{b7}   Subtitles: {}", osd.audio_label, osd.sub_label), 24.0, WEIGHT_REGULAR, right - left);
+        draw_text_shadow_weight(fb, left, bar_y + 68, &hud_line, 24.0, C_NEUTRAL_200, WEIGHT_REGULAR, 1);
         // Controls hint
-        draw_prompts(fb, left, 1046, &[
+        draw_prompts(fb, left, bottom - 44, &[
             (&[Pad::Cross], if osd.scrubbing { "Go here" } else if osd.paused { "Resume" } else { "Pause" }),
             (&[Pad::DpadH], "Seek (hold: faster)"),
             (&[Pad::L1, Pad::R1], "60 s"),
@@ -5187,13 +5337,13 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
         ]);
     }
     if let Some(ms) = osd.spinner {
-        ov_rounded(fb, WIDTH / 2 - 72, HEIGHT / 2 - 72, 144, 144, 72, 0x7300_0000);
-        draw_spinner(fb, WIDTH / 2, HEIGHT / 2, 112, ms, C_WHITE);
+        ov_rounded(fb, lw() / 2 - 72, lh() / 2 - 72, 144, 144, 72, 0x7300_0000);
+        draw_spinner(fb, lw() / 2, lh() / 2, 112, ms, C_WHITE);
     }
 
     // Subtitles (always visible when cue active)
     if !osd.subtitle_text.is_empty() {
-        render_subtitle(fb, osd.subtitle_text, osd.sub_style, if osd_h { 220 } else { 74 });
+        render_subtitle(fb, osd.subtitle_text, osd.sub_style, if osd_h { zp(OSD_H) } else { 74 });
     }
 }
 
@@ -5205,7 +5355,7 @@ pub fn render_skip_button(fb: &mut [u32], label: &str, left: Option<f32>, cross:
     }
     let pad = if cross { Pad::Cross } else { Pad::Triangle };
     let (h, r) = (dp(46.0), dp(12.0));
-    let (x, y) = (84, if cross { HEIGHT - dp(56.0) - h } else { 700 });
+    let (x, y) = (84, if cross { lh() - dp(56.0) - h } else { lh() - OSD_H - 12 - h });
     let gw = pad_glyph_w(pad);
     let tw = text_width_px(label, FS_LABEL_L, WEIGHT_MEDIUM);
     let icon = dp(20.0);
@@ -5308,7 +5458,12 @@ pub fn render_track_panel(fb: &mut [u32], panel: &Panel, p: &Palette) {
         return;
     }
     panel_scrim(fb);
+    let size = zoom();
+    set_zoom(size.min(125));
     let left = dp(52.0);
+    // Three columns that need 1756: narrower ones when everything is bigger.
+    let room = (lw() - left - dp(20.0)).min(1756) as f32 / 1756.0;
+    let dp = |v: f32| if v >= 200.0 { round_usize(v * SCALE * room) } else { dp(v) };
     // Tabs
     let mut x = left;
     let ty = 96;
@@ -5327,7 +5482,7 @@ pub fn render_track_panel(fb: &mut [u32], panel: &Panel, p: &Palette) {
     }
     draw_prompts(fb, x, ty + 30, &[(&[Pad::L1, Pad::R1], "Switch")]);
     let top = 220usize;
-    let bottom = 960usize;
+    let bottom = lh() - 120;
     let head = |fb: &mut [u32], x: usize, s: &str| draw_text_shadow_weight(fb, x, top, s, FS_LABEL_L, C_NEUTRAL_400, WEIGHT_MEDIUM, 1);
     let list_y = top + 52;
     let in_col = |c: usize| !panel.on_tabs && panel.col == c;
@@ -5422,7 +5577,14 @@ pub fn render_track_panel(fb: &mut [u32], panel: &Panel, p: &Palette) {
     if panel.tab == Tab::Audio || panel.sub_sel >= 0 || panel.col == 2 {
         head(fb, cx, if panel.tab == Tab::Audio { "Output" } else { "Style" });
         let mut y = list_y + 14;
-        for (i, c) in panel.controls().iter().enumerate() {
+        // The focused one is always in view.
+        let controls = panel.controls();
+        let fit = ((lh() - 90 - y) / 140).max(1);
+        let skip = if panel.tab == Tab::Subtitles { (panel.control_row + 1).saturating_sub(fit) } else { 0 };
+        if panel.tab == Tab::Subtitles {
+            panel_more(fb, cx, cw, list_y, bottom, skip, fit, controls.len());
+        }
+        for (i, c) in controls.iter().enumerate().skip(skip).take(if panel.tab == Tab::Subtitles { fit } else { controls.len() }) {
             let focus = if in_col(control_col) && i == panel.control_row { Some(panel.plus) } else { None };
             panel_control(fb, cx, y, cw, c.title(), &panel.value(*c), focus, p);
             y += 132;
@@ -5440,7 +5602,8 @@ pub fn render_track_panel(fb: &mut [u32], panel: &Panel, p: &Palette) {
         }
     }
     let apply = if in_col(control_col) { "Change" } else { "Select" };
-    draw_prompts(fb, left, 1020, &[(&[Pad::DpadV, Pad::DpadH], "Move"), (&[Pad::Cross], apply), (&[Pad::Circle], "Close")]);
+    draw_prompts(fb, left, lh() - 60, &[(&[Pad::DpadV, Pad::DpadH], "Move"), (&[Pad::Cross], apply), (&[Pad::Circle], "Close")]);
+    set_zoom(size);
 }
 
 /// Convenience subtitle cue lookup helper for external sidecar cues (used by main).

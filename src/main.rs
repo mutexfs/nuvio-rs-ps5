@@ -1,4 +1,4 @@
-//! nuvio-rs v0.14.8 — Nuvio Android TV port for PS5 (PPSA98787).
+//! nuvio-rs v0.14.9 — Nuvio Android TV port for PS5 (PPSA98787).
 //! Native Rust UI (no browser) backed by the verified EVO AGC GPU 4K HDR10/DV
 //! player, libSceVideodec2 hardware decode, FFmpeg/libdav1d, and libSceAudioOut.
 
@@ -1760,6 +1760,8 @@ struct PlayPrefs {
     audio_delay_ms: usize,
     hdr: bool,
     hdr_peak: usize,
+    /// Size of the controls, in percent.
+    size: usize,
     sub_lang: usize,
     /// Continue from here, 0 for the start.
     resume_ms: i64,
@@ -2605,6 +2607,7 @@ unsafe fn run_playback_loop(
             for px in osd_fb.iter_mut() {
                 *px = 0;
             }
+            gfx::set_zoom(prefs.size);
             if track_menu {
                 gfx::render_track_panel(osd_fb, &tracks_panel, &prefs.palette);
                 // What the choice looks like, right away.
@@ -2649,7 +2652,7 @@ unsafe fn run_playback_loop(
                     gfx::render_skip_button(osd_fb, extras::label(&s, &skips), left, !osd_on, &prefs.palette);
                 }
                 if sub_image && !waiting {
-                    nuvio_player_subtitle_image_draw(osd_fb.as_mut_ptr(), gfx::WIDTH as c_int, gfx::HEIGHT as c_int, if osd_on { 800 } else { gfx::HEIGHT as c_int });
+                    nuvio_player_subtitle_image_draw(osd_fb.as_mut_ptr(), gfx::WIDTH as c_int, gfx::HEIGHT as c_int, if osd_on { gfx::osd_top() as c_int } else { gfx::HEIGHT as c_int });
                 }
             }
         }
@@ -2821,6 +2824,7 @@ fn run_interactive_ui(
                                 audio_delay_ms: 0,
                                 hdr: state.settings_hdr,
                                     hdr_peak: app::HDR_PEAKS[state.hdr_peak % app::HDR_PEAKS.len()],
+                                    size: state.player_zoom(),
                                 sub_lang: 0,
                                 resume_ms: 0,
                                 listed_mb: 0,
@@ -3062,6 +3066,7 @@ fn run_interactive_ui(
                                     audio_delay_ms: state.audio_delay * crate::app::AUDIO_DELAY_STEP_MS,
                                     hdr: state.settings_hdr,
                                     hdr_peak: app::HDR_PEAKS[state.hdr_peak % app::HDR_PEAKS.len()],
+                                    size: state.player_zoom(),
                                     sub_lang: state.settings_sub_lang,
                                     resume_ms: if robot::active() && !state.from_card { 0 } else { file_from.unwrap_or_else(|| state.resume_ms()) },
                                     listed_mb,
@@ -3378,7 +3383,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
         log_bytes(
             fd,
             format!(
-                "[nuvio-rs] v0.14.8 booted (metas={} addons={} theme={})",
+                "[nuvio-rs] v0.14.9 booted (metas={} addons={} theme={})",
                 state.metas.len(),
                 store.addons.len(),
                 state.theme.label()
@@ -3465,7 +3470,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
             log_bytes(
                 fd,
                 format!(
-                    "[nuvio-rs] headless v0.14.8 rendered {}/{} screens ok (metas={} streams={})",
+                    "[nuvio-rs] headless v0.14.9 rendered {}/{} screens ok (metas={} streams={})",
                     8,
                     8,
                     state.metas.len(),
