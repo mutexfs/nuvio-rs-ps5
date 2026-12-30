@@ -2071,6 +2071,11 @@ impl AppState {
         self.discover_has_more = cat.supports_skip && fresh > 0;
     }
 
+    /// Time to ask for the next page, so that it is there before the end is.
+    pub fn discover_near_end(&self) -> bool {
+        self.discover_has_more && !self.discover_loading && self.discover_idx + 4 * self.discover_columns() >= self.discover_items.len()
+    }
+
     pub fn discover_filtered(&self) -> Vec<usize> {
         if !self.catalogs.is_empty() {
             return self.discover_items.clone();
@@ -2756,6 +2761,9 @@ impl AppState {
             NavKey::Right => {
                 if self.discover_idx + 1 < filtered.len() {
                     self.discover_idx += 1;
+                    if self.discover_near_end() {
+                        return AppAction::LoadMoreDiscover;
+                    }
                 } else if self.discover_has_more && !self.discover_loading {
                     return AppAction::LoadMoreDiscover;
                 }
@@ -2771,8 +2779,7 @@ impl AppState {
             NavKey::Down => {
                 if self.discover_idx + cols < filtered.len() {
                     self.discover_idx += cols;
-                    // Ask early so the next page is there before the end is.
-                    if self.discover_idx + 2 * cols >= filtered.len() && self.discover_has_more && !self.discover_loading {
+                    if self.discover_near_end() {
                         return AppAction::LoadMoreDiscover;
                     }
                 } else if self.discover_has_more && !self.discover_loading {

@@ -993,6 +993,9 @@ fn pump_background(fd: c_int, state: &mut AppState, feeds: &mut Feeds, store: &m
             }
             (Slot::Discover, got) if done.gen == feeds.discover => {
                 state.discover_result(if let Got::Catalog(l) = &got { Some(l.as_slice()) } else { None });
+                if state.screen == Screen::Discover && state.discover_near_end() {
+                    request_discover(state, feeds);
+                }
             }
             (Slot::Search, got) if done.gen == feeds.search => {
                 state.search_result(done.idx, if let Got::Catalog(l) = &got { Some(l.as_slice()) } else { None });

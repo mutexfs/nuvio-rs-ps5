@@ -2028,6 +2028,26 @@ fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pale
     draw_sidebar(fb, state, images, p);
 }
 
+/// First number of `ImageStore::ahead`, so that no screen takes another one's place for its own.
+const AHEAD_DISCOVER: usize = usize::MAX;
+const AHEAD_SEARCH: usize = usize::MAX - 1;
+const AHEAD_LIBRARY: usize = usize::MAX - 2;
+const AHEAD_PERSON: usize = usize::MAX - 3;
+
+/// Asks for posters just outside the screen, nearest first. Once for each place.
+fn prepare_titles(state: &AppState, images: &mut ImageStore, at: (usize, usize, usize, usize), list: impl Iterator<Item = usize>) {
+    if images.ahead == at {
+        return;
+    }
+    images.ahead = at;
+    // The last one asked for comes first.
+    let list: Vec<usize> = list.collect();
+    for m in list.iter().rev().filter_map(|&i| state.metas.get(i)) {
+        let key = poster_key(images, m);
+        images.prepare(&key);
+    }
+}
+
 /// Asks for what the next presses will show: more of these rows, the rows below, and the
 /// backdrops and logos next to the focus.
 fn prepare_home(state: &AppState, images: &mut ImageStore) {
@@ -2164,6 +2184,8 @@ fn draw_discover(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &
         0
     };
     let total_rows = (items.len() + cols - 1) / cols.max(1);
+    let below = items.iter().skip((first_row + rows_visible + 1) * cols).take(2 * cols).copied();
+    prepare_titles(state, images, (AHEAD_DISCOVER, first_row, items.len(), state.discover_catalog_idx), below);
     for r in first_row..(first_row + rows_visible + 1).min(total_rows) {
         let ry = grid_y + (r - first_row) * (item_h + vgap);
         if ry >= lh() {
@@ -2243,7 +2265,21 @@ fn draw_search_field(fb: &mut [u32], state: &AppState, y: usize, p: &Palette) {
 }
 
 /// Full-screen results: the field, then one CatalogRowSection per add-on catalog.
+/// More of the rows on screen, and the two rows after them.
+fn prepare_search(state: &AppState, images: &mut ImageStore) {
+    let rows = state.visible_search_rows();
+    let at = rows.iter().position(|&r| r == state.search_row).unwrap_or(0);
+    let mut list: Vec<usize> = Vec::new();
+    for &ri in rows.iter().skip(at).take(4) {
+        let row = &state.search_rows[ri];
+        list.extend(row.indices.iter().skip(row.col.saturating_sub(6)).take(16));
+    }
+    let col = state.search_rows.get(state.search_row).map_or(0, |r| r.col);
+    prepare_titles(state, images, (AHEAD_SEARCH, state.search_row, col, state.search_pending * 1000 + rows.len()), list.into_iter());
+}
+
 fn draw_search_results(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Palette) {
+    prepare_search(state, images);
     const CARD_W: usize = 252; // 126dp
     const CARD_H: usize = 378; // 189dp
     const GAP: usize = 32; // spacing.lg
@@ -3556,6 +3592,14 @@ fn draw_library(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
     let step = ch + dp(8.0) + LH_TITLE_M + dp(2.0) + LH_LABEL_M + dp(16.0);
     let visible = ((lh() - y) / step).max(1);
     let first = (state.library_idx / cols + 1).saturating_sub(visible);
+    let at = (AHEAD_LIBRARY, first, view.len(), state.library_type * 10 + state.library_sort);
+    if images.ahead != at {
+        images.ahead = at;
+        for &i in view.iter().skip((first + visible + 1) * cols).take(2 * cols).rev() {
+            let key = poster_key(images, &crate::app::saved_meta(&state.library.items[i]));
+            images.prepare(&key);
+        }
+    }
     for (n, &i) in view.iter().enumerate().skip(first * cols).take((visible + 1) * cols) {
         let (r, c) = (n / cols - first, n % cols);
         let meta = crate::app::saved_meta(&state.library.items[i]);
@@ -4404,7 +4448,8 @@ pub fn draw_spinner(fb: &mut [u32], cx: usize, cy: usize, size: usize, ms: u32, 
 pub fn is_busy(state: &AppState) -> bool {
     match state.screen {
         Screen::Home => state.home_rows.is_empty() && state.home_loading,
-        Screen::Discover => state.discover_loading,
+        // More titles for later need no sign.
+        Screen::Discover => state.discover_loading && state.discover_idx + state.discover_columns() >= state.discover_items.len(),
         Screen::Files => state.files.loading,
         Screen::Library => state.account_busy && state.library.items.is_empty(),
         Screen::Search => state.search_full && state.search_pending > 0,
