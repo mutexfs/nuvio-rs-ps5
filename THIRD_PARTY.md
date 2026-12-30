@@ -30,7 +30,8 @@ Nuvio RS as a whole is GPL-3.0-or-later. These parts come from others.
 
 ## Data the app shows
 
-Cast photos and episode lengths come from [TVmaze](https://www.tvmaze.com) (CC BY-SA 4.0).
+Cast photos, the series of an actor and episode lengths come from [TVmaze](https://www.tvmaze.com) (CC BY-SA 4.0).
+The texts about actors come from [Wikipedia](https://en.wikipedia.org) (CC BY-SA 4.0).
 
 ## Our own
 

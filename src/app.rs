@@ -530,16 +530,16 @@ pub const SETTINGS_CATEGORIES: &[&str] = &[
     "About",
 ];
 
-pub const VERSION: &str = "0.14.9";
+pub const VERSION: &str = "0.15.0";
 
 /// Shown once on Home after an update: the version these points are about, and at most four of them.
 pub const WHATS_NEW: (&str, &[&str]) = (
-    "0.14.9",
+    "0.15.0",
     &[
-        "Faster menus, and Home is there at once",
-        "Videos start sooner, most of all the second time",
-        "Some 4K films no longer freeze after a jump",
-        "Bigger subtitles, and sizes in Settings, Appearance",
+        "Hold Left or Right in a video to see where you are going",
+        "Sharper menus on a 4K TV",
+        "Press Cross on someone in the cast to see what else they are in",
+        "Chapters: press Up while a film plays",
     ],
 );
 pub const SYNC_NOTICE: &str = "Changes now sync to your Nuvio account. Turn it off in Settings.";

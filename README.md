@@ -41,7 +41,8 @@ have a look before you trust it.
   (with Atmos) for a receiver.
 - **Subtitles**: text, Blu-ray and DVD pictures, and add-ons, with your own size, colour and position.
 - **Updates itself**: a banner tells you when a new version is out, and one button installs it.
-- **Extras**: trailers inside the app, skip intro, next episode, and the source and tracks you picked last time.
+- **Extras**: pictures while you look for a place in a film, chapters, trailers inside the app, skip intro, next
+  episode, what else an actor is in, and the source and tracks you picked last time.
 
 ## What you need
 
@@ -63,7 +64,8 @@ above do. Please report how it goes. Don't update your PS5 for this app.
 3. Let ShadowMountPlus scan. **Nuvio RS** appears on the home screen.
 4. After every PS5 restart, run your jailbreak, kstuff and ELF loader before opening it.
 
-**Updating:** from 0.14.8 on, press "Update now" in the banner on Home, then close the app and wait 5 seconds. From an
+**Updating:** from 0.14.8 on, press "Update now" in the banner on Home. 0.15.0 and later have a "Restart and update" button
+for the rest; in 0.14.8 and 0.14.9, close the app and wait 5 seconds. From an
 older version, close Nuvio and copy the new `PPSA98787` folder over the old one. Login and settings stay.
 
 **Coming from 0.14.4?** The app now has its own ID (`PPSA98787`), so it gets a new tile. When it works, delete
@@ -87,7 +89,8 @@ python tools/install.py 192.168.1.50 --go    # does it
 | Circle | Back. On Home it opens the menu; from there, Circle twice closes the app |
 | L1 / R1 | Switch tabs |
 | Square (while playing) | Audio and subtitles |
-| Left / Right (while playing) | Jump |
+| Left / Right (while playing) | Jump. Hold: look for a place with pictures, then Cross |
+| Up / Down (while playing) | Chapters |
 | On a keyboard | Triangle: space, Square: delete, L2: shift, R2: go |
 | Circle (while playing) | Hides the controls; again leaves the video |
 
@@ -99,7 +102,7 @@ python tools/install.py 192.168.1.50 --go    # does it
   whose certificate isn't valid.
 - **What it contacts by itself:** Nuvio (once you sign in), Cinemeta, TVmaze (cast photos and episode lengths), your add-ons, and
   GitHub once a day for the newest version number (Settings, About turns that off).
-  YouTube and Google's DNS only when you press Trailer.
+  Wikipedia only when you open someone from the cast. YouTube and Google's DNS only when you press Trailer.
 - **Known problems:** Hebrew, Chinese, Japanese, Korean and some other scripts show as boxes. DTS-HD MA is sent as 7.1 PCM.
 
 ## Build it yourself
@@ -122,7 +125,8 @@ Nuvio RS stands on other people's work:
 - **BlackBearReloaded**: the native app tools
 - [**ps5-payload-dev**](https://github.com/ps5-payload-dev/sdk): the PS5 SDK
 - [**nuvio-pro-ps5**](https://github.com/speed-y/nuvio-pro-ps5): the earlier Nuvio for PS5
-- [TVmaze](https://www.tvmaze.com): cast photos and episode lengths (CC BY-SA)
+- [TVmaze](https://www.tvmaze.com): cast photos, their series and episode lengths (CC BY-SA)
+- [Wikipedia](https://en.wikipedia.org): the texts about actors (CC BY-SA)
 - FFmpeg, dav1d, Mbed TLS, libwebp, stb, zlib and Inter
 
 The full list with licences is in [`THIRD_PARTY.md`](THIRD_PARTY.md).

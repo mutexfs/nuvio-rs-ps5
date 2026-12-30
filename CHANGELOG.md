@@ -1,5 +1,18 @@
 # Changes
 
+## 0.15.0
+
+- Pictures while you look for a place: hold Left or Right in a film and a small picture shows where the bar is. Cross goes
+  there, Circle cancels. A short press still jumps at once. It has its own connection and never slows the film down. Not
+  for .ts and .m2ts files.
+- Sharper menus on a 4K TV. The menus are drawn at 1080p and were simply stretched; now edges and letters stay sharp.
+  Settings, Appearance, "Sharper menus" turns it off.
+- Someone in the cast can be opened: photo, date of birth, a short text, and their films and series, newest first.
+- Chapters: Up or Down while a film plays opens the list, when the file has chapters.
+- "Restart and update" installs a new version and opens Nuvio RS again. The same after changing the picture output.
+  This works from the update after this one on.
+- Discover, Search and Library load the next titles and posters before you get to them.
+
 ## 0.14.9
 
 - The menus are much faster: a page with posters is drawn in about 9 ms instead of 60. Every picture is brought to its
