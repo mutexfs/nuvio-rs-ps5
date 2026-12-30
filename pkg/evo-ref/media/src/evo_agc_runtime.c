@@ -3476,6 +3476,7 @@ typedef struct {
     uint32_t width, height;
     int      fp16;
     int      bilinear;
+    uint32_t pitch;           /* Nuvio RS: bytes per row of a linear RGBA8 picture, 0 = a render target */
 } agc_up_tex_t;
 
 typedef struct {
@@ -3515,7 +3516,7 @@ static int up_fits(uint32_t w, uint32_t h, uint32_t bpp)
 
 static agc_up_tex_t up_tex(const agc_up_surface_t *s, int bilinear)
 {
-    agc_up_tex_t t = { s->addr, s->width, s->height, s->fp16, bilinear };
+    agc_up_tex_t t = { s->addr, s->width, s->height, s->fp16, bilinear, 0 };
     return t;
 }
 
@@ -3704,8 +3705,10 @@ static int agc_up_pass_params(int pipe_id, const agc_up_surface_t *dst,
     memset(d, 0, (size_t)n * 48u);
     for (int i = 0; i < n; ++i) {
         uint32_t *td = d + 12 * i;
-        int rc = evo_agc_build_tsharp_render_target(td, tex[i].addr, tex[i].width,
-                                                    tex[i].height, tex[i].fp16);
+        int rc = tex[i].pitch
+            ? evo_agc_build_tsharp_rgba8(td, tex[i].addr, tex[i].width, tex[i].height, tex[i].pitch)
+            : evo_agc_build_tsharp_render_target(td, tex[i].addr, tex[i].width,
+                                                 tex[i].height, tex[i].fp16);
         if (rc != 0) {
             g_agc_dev.tex_alloc_fail++;
             return -1;
@@ -3748,6 +3751,33 @@ static void agc_up_restore_scanout(void)
     g_agc_dev.current_layer_target = NULL;
     up_viewport_scissor(0, 0, g_agc_dev.width, g_agc_dev.height,
                         g_agc_dev.width, g_agc_dev.height);
+}
+
+/* Nuvio RS: a whole-screen picture drawn by the CPU at 1080p, brought to the size of the
+ * output with EASU, which follows edges instead of averaging across them. One pass from the
+ * linear picture into the scanout: no scratch surface, and no pass that waits for another.
+ * Returns 0, or -1 when nothing was drawn (evo_agc_composite_bgra does it then). */
+int evo_agc_composite_menu(const uint32_t *fb, int w, int h)
+{
+    static const float full[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+    if (!g_agc_dev.initialized || g_agc_dev.is_hdr || !fb || w <= 0 || h <= 0 ||
+        !g_agc_dev.composite_pixels || !g_agc_dev.frame_active ||
+        w >= g_agc_dev.width || h >= g_agc_dev.height ||
+        !g_agc_dev.pipelines[EVO_AGC_PIPE_UP_EASU].valid)
+        return -1;
+    const uint32_t pitch = ((uint32_t)w * 4u + 255u) & ~255u;
+    stream_copy_rows(g_agc_dev.composite_pixels, pitch, (const uint8_t *)fb, (size_t)w * 4u,
+                     (size_t)w * 4u, (uint32_t)h);
+    agc_up_surface_t scan;
+    memset(&scan, 0, sizeof(scan));
+    scan.scanout = 1;
+    const agc_up_tex_t in = { (uint64_t)(uintptr_t)g_agc_dev.composite_pixels, (uint32_t)w, (uint32_t)h, 0, 0, pitch };
+    g_agc_dev.bound_pipeline = -1;
+    const int rc = agc_up_pass(EVO_AGC_PIPE_UP_EASU, &scan, 0, 0, g_agc_dev.width, g_agc_dev.height, full, &in, 1);
+    agc_up_restore_scanout();
+    if (rc == 0)
+        evo_agc_runtime_note_draw();
+    return rc;
 }
 
 static int up_pipes_valid(int first, int count)

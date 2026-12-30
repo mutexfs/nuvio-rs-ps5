@@ -215,6 +215,11 @@ int nuvio_gfx_init(void) {
     return 0;
 }
 
+static int g_menu_sharp = 1;
+
+/* Menus with sharp edges on a 4K output, or simply stretched. */
+void nuvio_gfx_menu_sharp(int on) { g_menu_sharp = on; }
+
 void nuvio_gfx_present_ui(const uint32_t *argb_1080p, int w, int h) {
     if (!g_gfx_ready || !argb_1080p || w <= 0 || h <= 0) return;
     if (evo_agc_runtime_hdr_output_active()) {
@@ -225,7 +230,13 @@ void nuvio_gfx_present_ui(const uint32_t *argb_1080p, int w, int h) {
     convert_argb_to_abgr(argb_1080p, g_ui_abgr, count);
     evo_agc_runtime_set_player_mode(0);
     evo_agc_runtime_frame_begin();
-    evo_agc_composite_bgra(g_ui_abgr, w, h, 1);
+    int sharp = g_menu_sharp && evo_agc_composite_menu(g_ui_abgr, w, h) == 0;
+    static int said = -1;
+    if (said != sharp) {
+        said = sharp;
+        elog(sharp ? "[gfx] menus: sharp edges" : "[gfx] menus: stretched");
+    }
+    if (!sharp) evo_agc_composite_bgra(g_ui_abgr, w, h, 1);
     evo_agc_runtime_note_draw();
     evo_agc_runtime_frame_end();
     evo_agc_runtime_present();

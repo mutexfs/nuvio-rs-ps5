@@ -88,6 +88,7 @@ extern "C" {
     fn nuvio_player_state(pos_ms: *mut i64, dur_ms: *mut i64, file_bytes: *mut i64) -> c_int;
     fn nuvio_player_hold_start(on: c_int);
     fn nuvio_player_seek_to(pos_ms: i64) -> c_int;
+    fn nuvio_gfx_menu_sharp(on: c_int);
     fn nuvio_preview_want(ms: i64);
     fn nuvio_preview_stop();
     fn nuvio_preview_take(ms: i64, have: c_int, px: *mut u32, w: *mut c_int, h: *mut c_int) -> c_int;
@@ -3419,6 +3420,7 @@ fn run_interactive_ui(
                 request_files(state, feeds);
                 dirty = true;
             }
+            unsafe { nuvio_gfx_menu_sharp(state.menu_sharp as c_int) };
             if state.discover_dirty && state.screen == Screen::Discover {
                 request_discover(state, feeds);
                 dirty = true;
@@ -3598,6 +3600,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
         // The first picture is up before anything that can take long.
         let pad = open_pad(user_id);
         if gfx_rc == 0 {
+            nuvio_gfx_menu_sharp(state.menu_sharp as c_int);
             finish_update(fd);
             wait_for_helpers(fd, pad, &mut state);
         } else {

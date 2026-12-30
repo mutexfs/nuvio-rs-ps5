@@ -282,6 +282,7 @@ pub enum SettingId {
     Theme,
     Amoled,
     MenuSounds,
+    MenuSharp,
     UpdateNotice,
     SubSize,
     SubColor,
@@ -650,6 +651,8 @@ pub struct AppState {
     pub oled_true_black: bool,
     /// Index in `MENU_SOUNDS`.
     pub menu_sounds: usize,
+    /// Menus are enlarged to 4K with sharp edges.
+    pub menu_sharp: bool,
     /// The update notice: on or off, the newest version seen, the one that was hidden, last look.
     pub update_on: bool,
     pub update_latest: String,
@@ -881,6 +884,7 @@ impl AppState {
             theme: ThemeId::White,
             oled_true_black: false,
             menu_sounds: 1,
+            menu_sharp: true,
             update_on: true,
             update_latest: String::new(),
             update_news: Vec::new(),
@@ -3422,6 +3426,7 @@ impl AppState {
                 row(Id::SubColor, Choice, "Subtitle text color", "Netflix default is white", String::from(SUBTITLE_COLOR_LABELS[self.sub_color_idx % SUBTITLE_COLOR_LABELS.len()])),
                 row(Id::SubBox, Toggle(self.sub_style.bg_box_opacity > 0), "Subtitle background box", "Netflix default is a fully transparent box", none()),
                 row(Id::SubShadow, Toggle(self.sub_style.shadow_offset_px > 0), "Subtitle drop shadow", "Soft dark shadow behind subtitle text", none()),
+                row(Id::MenuSharp, Toggle(self.menu_sharp), "Sharper menus", "Clearer text and edges on a 4K TV", none()),
                 row(Id::MenuSounds, Choice, "Menu sounds", "Short sounds when you move, select or go back. Never during a video", String::from(MENU_SOUNDS[self.menu_sounds % MENU_SOUNDS.len()].0)),
             ],
             2 => alloc::vec![
@@ -3566,6 +3571,7 @@ impl AppState {
             SettingId::Theme => self.theme = self.theme.next(),
             SettingId::Amoled => self.oled_true_black = !self.oled_true_black,
             SettingId::UpdateNotice => self.update_on = !self.update_on,
+            SettingId::MenuSharp => self.menu_sharp = !self.menu_sharp,
             SettingId::MenuSounds => self.menu_sounds = (self.menu_sounds + 1) % MENU_SOUNDS.len(),
             SettingId::SubColor => {
                 self.sub_color_idx = (self.sub_color_idx + 1) % SUBTITLE_COLORS.len();
@@ -3645,6 +3651,7 @@ impl AppState {
             ("theme", json::s(self.theme.label())),
             ("amoled", json::boolean(self.oled_true_black)),
             ("menu_sounds", n(self.menu_sounds)),
+            ("menu_sharp", json::boolean(self.menu_sharp)),
             ("update_notice", json::boolean(self.update_on)),
             ("update_latest", json::s(&self.update_latest)),
             ("update_news", json::array(self.update_news.iter().map(|r| json::s(r)).collect())),
@@ -3743,6 +3750,7 @@ impl AppState {
         self.share_notice = v.get("sync_changes").is_none() && v.get("share").and_then(Value::as_bool) == Some(false);
         self.settings_prefer_dv = flag("prefer_dv", self.settings_prefer_dv);
         self.settings_hdr = flag("hdr", self.settings_hdr);
+        self.menu_sharp = flag("menu_sharp", self.menu_sharp);
         self.hdr_peak = num("hdr_nits").and_then(|n| HDR_PEAKS.iter().position(|&p| p == n)).unwrap_or(0);
         // Up to 0.14.8 there was only a switch for HDR.
         self.source_range = num("source_range").filter(|&i| i < SOURCE_RANGES.len()).unwrap_or(flag("hdr_only", false) as usize);
