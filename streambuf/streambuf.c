@@ -10,6 +10,7 @@
  * Endpoints:
  *   GET  /health
  *   GET  /proxy?url=https%3A%2F%2F...&conns=6   (supports HEAD & Range: bytes=a-b)
+ *        &peek=1: a look at another place, up to 4 MiB. The reader's own downloads go on.
  *   POST /shutdown
  */
 #define _POSIX_C_SOURCE 200809L
@@ -1437,6 +1438,63 @@ static int read_chunk(const ParsedUrl *u, int64_t chunk_idx, size_t coff, int64_
 
 static void send_json(int cfd, int code, const char *status, const char *json);
 
+/* A look at another place, for the pictures while the bar is moved. It is not a jump: nothing
+ * is given up for it, nothing is loaded ahead, and it takes no room from the reader. */
+#define SB_PEEK_MAX (4 * 1024 * 1024)
+typedef struct {
+    Sink sink; /* first */
+    int cfd;
+    int gone;
+    size_t len, sent;
+    uint8_t *buf;
+} Peek;
+
+static uint8_t *peek_at(Sink *k, size_t off, size_t *room) {
+    Peek *p = (Peek *)k;
+    *room = p->len - off;
+    return p->buf + off;
+}
+
+static void peek_progress(Sink *k, size_t have) {
+    Peek *p = (Peek *)k;
+    if (!p->gone && have > p->sent && send_all_fd(p->cfd, p->buf + p->sent, have - p->sent) != 0) p->gone = 1;
+    p->sent = have;
+}
+
+/* The rest is read even when nobody listens any more: it is short, and it keeps the connection. */
+static int peek_drop(Sink *k, size_t left) { (void)k; (void)left; return g_stop; }
+
+static void serve_peek(int cfd, const ParsedUrl *u, int64_t pos, int64_t end) {
+    Peek p;
+    memset(&p, 0, sizeof(p));
+    p.buf = (uint8_t *)malloc((size_t)(end - pos + 1));
+    if (!p.buf) return;
+    /* What the reader has already need not be asked for again. */
+    while (pos <= end && !p.gone) {
+        size_t off = (size_t)(pos % (int64_t)SB_CHUNK_SIZE), n = 0;
+        pthread_mutex_lock(&g_cache_mu);
+        int i = cache_find(u->raw, pos / (int64_t)SB_CHUNK_SIZE);
+        if (i >= 0 && g_cache[i].valid && g_cache[i].len > off) {
+            n = g_cache[i].len - off;
+            if ((int64_t)n > end - pos + 1) n = (size_t)(end - pos + 1);
+            memcpy(p.buf, g_cache[i].data + off, n);
+        }
+        pthread_mutex_unlock(&g_cache_mu);
+        if (n == 0) break;
+        if (send_all_fd(cfd, p.buf, n) != 0) p.gone = 1;
+        pos += (int64_t)n;
+    }
+    if (pos <= end && !p.gone) {
+        p.sink.at = peek_at;
+        p.sink.progress = peek_progress;
+        p.sink.drop = peek_drop;
+        p.cfd = cfd;
+        p.len = (size_t)(end - pos + 1);
+        if (fetch_range(u, pos, end, &p.sink) != 0) sb_log("peek failed host=%s", u->host);
+    }
+    free(p.buf);
+}
+
 typedef struct {
     SbConn *c;
     char   *left;
@@ -2235,6 +2293,9 @@ static void *handle_client(void *arg) {
         return NULL;
     }
     if (r_end >= meta.total_size) r_end = meta.total_size - 1;
+    char peek[8];
+    int is_peek = is_partial && get_query_param(query, "peek", peek, sizeof(peek)) == 0 && peek[0] == '1';
+    if (is_peek && r_end - r_start >= SB_PEEK_MAX) r_end = r_start + SB_PEEK_MAX - 1;
     int64_t content_len = r_end - r_start + 1;
 
     char resp[1024];
@@ -2259,6 +2320,12 @@ static void *handle_client(void *arg) {
             meta.content_type, (long long)content_len);
     }
     if (send_all_fd(cfd, resp, (size_t)n) != 0 || strcmp(method, "HEAD") == 0) {
+        close(cfd);
+        return NULL;
+    }
+
+    if (is_peek) {
+        serve_peek(cfd, &fetch_u, r_start, r_end);
         close(cfd);
         return NULL;
     }

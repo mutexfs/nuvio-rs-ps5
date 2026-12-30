@@ -102,6 +102,36 @@ for lap in range(3):
     r, d = read(url, 30_000_000, (0, 2)); r.close()
     rows[lap] = (a, b, c, d)
     print("%s play: first %.2f, 0.3 MB %.2f, 2 MB %.2f, 20 MB %.2f s | jump: %.2f, %.2f, %.2f, %.2f s | next jumps to 2 MB: %.2f, %.2f s" % (("first start," if lap == 0 else "again,      "), *a, *b, c[1], d[1]), flush=True)
+
+# Looks at other places while the film is read at 6 MB/s.
+def watch(at, looks):
+    gaps, times, stop = [], [], []
+    def look():
+        rnd = random.Random(3)
+        while not stop:
+            a = rnd.randrange(0, len(whole) - 2_100_000) // 262144 * 262144; t = time.time()
+            got = urllib.request.urlopen(urllib.request.Request(url + "?peek=1", headers={"Range": "bytes=%d-%d" % (a, a + 2097151)}), timeout=60).read()
+            assert got == whole[a:a + 2097152], "wrong bytes in a look"
+            times.append(time.time() - t); time.sleep(0.1)
+    r = urllib.request.urlopen(urllib.request.Request(url, headers={"Range": "bytes=%d-" % at}), timeout=60)
+    r.read(9_000_000); pos = at + 9_000_000
+    th = threading.Thread(target=look, daemon=True)
+    if looks: th.start()
+    due = time.time(); end = pos + 36_000_000
+    while pos < end:
+        t = time.time(); got = r.read(600_000); gaps.append(time.time() - t)
+        assert got == whole[pos:pos + 600_000], "wrong bytes for the film"
+        pos += 600_000; due += 0.1; time.sleep(max(0, due - time.time()))
+    stop.append(1); r.close()
+    if looks: th.join()
+    return max(gaps), times
+def fresh(k):  # nothing of it is in memory yet
+    return json.load(urllib.request.urlopen(urllib.request.Request(B + "/nzb", nzb.replace(b"film.mkv", b"film%d.mkv" % k), method="POST")))["stream_url"]
+url = fresh(1); quiet, _ = watch(60_000_000, False)
+url = fresh(2); was = asked; busy, times = watch(60_000_000, True); cold = [t for t in times if t > 0.03]; assert len(cold) > 5, "the looks came from memory"
+print("film alone: longest wait %.0f ms | with %d looks: %.0f ms, %d of them not in memory, those take %.0f ms" % (quiet * 1000, len(times), busy * 1000, len(cold), sorted(cold)[len(cold) // 2] * 1000), flush=True)
+assert busy < 0.35 and len(times) > 5, "the film waited for a look"
+print("PASS looking at other places")
 print("pieces asked:", asked, "logins:", logins)
 if len(sys.argv) > 1:
     before = quits; time.sleep(float(sys.argv[1])); print("logged out by itself:", quits - before)

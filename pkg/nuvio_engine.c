@@ -1804,7 +1804,10 @@ static void *video_thread_fn(void *arg) {
 /* =========================================================================
  * E. Public Player Control API
  * ========================================================================= */
+#include "nuvio_preview.inc"
+
 void nuvio_player_close(void) {
+    preview_end();
     g_last_valid = 0;
     g_session_abort = 1;
     g_http.abort_flag = 1;
@@ -2078,6 +2081,10 @@ int nuvio_player_open(const char *url, int user_id) {
                  vpar->extradata_size, (vpar->extradata && vpar->extradata_size > 0) ? vpar->extradata[0] : 0);
         elog(tb);
     }
+
+    /* Pictures while the bar is moved. A transport stream has no list of places to look them up. */
+    preview_film(g_http.host, g_http.port, g_http.path, g_is_ts || g_growing || g_http.chunked ? 0 : g_http.content_len,
+                 g_vidx, g_stream_color_trc, g_dv_profile == 5);
 
     /* Open video decoder via evo_vdec (HW sceVideodec2 preferred, SW FFmpeg/dav1d fallback) */
     evo_vdec_open_params vp;

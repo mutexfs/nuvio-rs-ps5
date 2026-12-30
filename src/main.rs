@@ -88,6 +88,9 @@ extern "C" {
     fn nuvio_player_state(pos_ms: *mut i64, dur_ms: *mut i64, file_bytes: *mut i64) -> c_int;
     fn nuvio_player_hold_start(on: c_int);
     fn nuvio_player_seek_to(pos_ms: i64) -> c_int;
+    fn nuvio_preview_want(ms: i64);
+    fn nuvio_preview_stop();
+    fn nuvio_preview_take(ms: i64, have: c_int, px: *mut u32, w: *mut c_int, h: *mut c_int) -> c_int;
     fn nuvio_player_frame_ready() -> c_int;
     fn nuvio_player_ended() -> c_int;
     fn nuvio_now_ms() -> i64;
@@ -2306,6 +2309,13 @@ unsafe fn run_playback_loop(
     // A place on the bar that is not jumped to yet.
     let mut scrub: Option<i64> = None;
     let mut scrub_at = 0i64;
+    // Moved by holding a button: it waits for X, so there is time to look at the picture.
+    let mut scrub_waits = false;
+    let mut look_px: Vec<u32> = Vec::new();
+    let mut look_pic = image::Texture { w: 0, h: 0, pixels: Vec::new() };
+    // Number of the picture over the bar, and what is known of the place: -1 no pictures, 0 on its way, 1 here.
+    let mut look_id: c_int = 0;
+    let mut look_state: c_int = -1;
     let mut hold = Hold::new();
     let mut menu_hold = Hold::new();
 
@@ -2591,11 +2601,12 @@ unsafe fn run_playback_loop(
                 if dur_ms > 0 {
                     to = to.min((dur_ms - 5000).max(0));
                 }
+                scrub_waits = ms > 0 || scrub_waits && scrub.is_some();
                 scrub = Some(to);
                 scrub_at = now;
                 dirty = true;
             }
-            if scrub.is_some() && (commit || (dir == 0 && now - scrub_at > 450)) {
+            if scrub.is_some() && (commit || (!scrub_waits && dir == 0 && now - scrub_at > 450)) {
                 let to = scrub.take().unwrap_or(0);
                 nuvio_player_seek_to(to);
                 pos_ms = to;
@@ -2603,6 +2614,35 @@ unsafe fn run_playback_loop(
                 wait_logged = true;
                 log_bytes(fd, format!("[nuvio-rs] seek to {} s", to / 1000).as_bytes());
                 dirty = true;
+            }
+        }
+
+        // The picture of the place the bar is at.
+        match scrub.filter(|_| scrub_waits) {
+            Some(to) => {
+                if look_px.is_empty() {
+                    look_px.resize(480 * 270, 0);
+                }
+                nuvio_preview_want(to);
+                let (mut w, mut h) = (0, 0);
+                let id = nuvio_preview_take(to, look_id, look_px.as_mut_ptr(), &mut w, &mut h);
+                if id > 0 && id != look_id && w > 0 && h > 0 {
+                    look_id = id;
+                    look_pic = image::Texture { w: w as u32, h: h as u32, pixels: look_px[..(w * h) as usize].to_vec() };
+                    dirty = true;
+                }
+                if id.signum() != look_state {
+                    look_state = id.signum();
+                    dirty = true;
+                }
+            }
+            None if look_px.is_empty() => {}
+            None => {
+                nuvio_preview_stop();
+                look_px = Vec::new();
+                look_pic = image::Texture { w: 0, h: 0, pixels: Vec::new() };
+                look_id = 0;
+                look_state = -1;
             }
         }
 
@@ -2712,19 +2752,21 @@ unsafe fn run_playback_loop(
                     position_text: pos_text.as_str(),
                     duration_text: dur_text.as_str(),
                     osd_visible: osd_on,
-                    subtitle_text: subtitle.as_str(),
+                    // The picture is where the subtitle would be.
+                    subtitle_text: if look_state >= 0 { "" } else { subtitle.as_str() },
                     sub_style: &sub_style,
                     audio_label: audio_label.as_str(),
                     sub_label: sub_label.as_str(),
                     spinner,
                     stuck: waiting && now - wait_since > STUCK_MS,
                     scrubbing: scrub.is_some(),
+                    preview: if look_state >= 0 { Some(gfx::Preview { picture: &look_pic, here: look_state > 0 }) } else { None },
                 });
                 if let Some(s) = skip_part.filter(|_| skip_shown) {
                     let left = if osd_on { None } else { Some(skip_left as f32 / SKIP_SHOW_MS as f32) };
                     gfx::render_skip_button(osd_fb, extras::label(&s, &skips), left, !osd_on, &prefs.palette);
                 }
-                if sub_image && !waiting {
+                if sub_image && !waiting && look_state < 0 {
                     nuvio_player_subtitle_image_draw(osd_fb.as_mut_ptr(), gfx::WIDTH as c_int, gfx::HEIGHT as c_int, if osd_on { gfx::osd_top() as c_int } else { gfx::HEIGHT as c_int });
                 }
             }

@@ -2212,6 +2212,7 @@ fn render_previews() {
         spinner: None,
         stuck: false,
         scrubbing: false,
+        preview: None,
     };
     gfx::render_player_overlay(&mut fb, &osd);
     save_png("/work/previews/player_osd.png", &fb);
@@ -2265,6 +2266,20 @@ fn render_previews() {
     };
     gfx::render_player_overlay(&mut fb, &seeking);
     save_png("/work/previews/player_seeking.png", &fb);
+    // A picture over the bar: wide film, old shape, the one before, none yet, and at both ends.
+    let shape = |w: u32, h: u32| image::Texture { w, h, pixels: (0..w * h).map(|i| 0xFF00_0000 | ((i % w * 255 / w) << 16) | ((i / w * 255 / h) << 8) | 0x60).collect() };
+    for (name, (w, h), here, at) in [("wide", (480, 200), true, 0.62), ("old", (360, 270), true, 0.0), ("before", (480, 270), false, 1.0), ("none", (0, 0), false, 0.3)] {
+        for zoom in [80, 100, 150] {
+            gfx::set_zoom(zoom);
+            gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
+            let picture = shape(w, h);
+            gfx::render_player_overlay(&mut fb, &gfx::PlayerOsd { position_text: "1:12:40", progress: at, scrubbing: true, subtitle_text: "", preview: Some(gfx::Preview { picture: &picture, here }), ..osd });
+            if zoom == 100 {
+                save_png(&format!("/work/previews/player_preview_{}.png", name), &fb);
+            }
+        }
+    }
+    gfx::set_zoom(state.player_zoom());
     let mut ls = gfx::LoadingScreen::new(Some(hero));
     ls.draw(&mut fb, &mut images, 0, "Preparing stream.", None);
     ls.draw(&mut fb, &mut images, 1500, "Preparing stream.", None);

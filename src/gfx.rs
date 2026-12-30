@@ -5200,6 +5200,43 @@ pub struct PlayerOsd<'a> {
     pub stuck: bool,
     /// The bar shows a place that has not been jumped to yet.
     pub scrubbing: bool,
+    /// The film at that place. None when there are no pictures of this film.
+    pub preview: Option<Preview<'a>>,
+}
+
+/// A small picture over the bar.
+#[derive(Clone, Copy)]
+pub struct Preview<'a> {
+    /// Empty before the first one is there.
+    pub picture: &'a Texture,
+    /// It belongs to this place. Otherwise it is the one before, shown darker.
+    pub here: bool,
+}
+
+/// Width of the picture over the bar.
+const PREVIEW_W: usize = 480;
+
+fn draw_preview(fb: &mut [u32], p: &Preview, knob: usize, left: usize, right: usize, floor: usize) {
+    let t = p.picture;
+    // As wide as the bar allows, in the shape of the film.
+    let w = PREVIEW_W.min(right.saturating_sub(left));
+    let (w, h) = if t.w == 0 || t.h == 0 {
+        (w, w * 9 / 16)
+    } else {
+        let h = w * t.h as usize / t.w as usize;
+        let max = w * 9 / 16;
+        if h > max { (max * t.w as usize / t.h as usize, max) } else { (w, h) }
+    };
+    if w < 16 || h < 16 || floor < h + 8 {
+        return;
+    }
+    let x = knob.saturating_sub(w / 2).clamp(left, (right - w).max(left));
+    let y = floor - h;
+    ov_rounded(fb, x - 4, y - 4, w + 8, h + 8, 16, 0xFFFF_FFFF);
+    ov_rounded(fb, x, y, w, h, 12, 0xFF14_1416);
+    if t.w > 0 && t.h > 0 {
+        blit_cover(fb, t, x, y, w, h, 12, if p.here { 0 } else { 60 });
+    }
 }
 
 fn ov_rect(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: u32) {
@@ -5386,6 +5423,9 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
             let tw = text_width_px(osd.position_text, 30.0, WEIGHT_SEMIBOLD);
             let bw = tw + 44;
             let bx = (left + fill_w).saturating_sub(bw / 2).clamp(left, right - bw);
+            if let Some(p) = &osd.preview {
+                draw_preview(fb, p, left + fill_w, left, right, head - 14);
+            }
             ov_rounded(fb, bx, bar_y - 80, bw, 56, 16, 0xF2FF_FFFF);
             draw_text_weight(fb, bx + 22, bar_y - 72, osd.position_text, 30.0, 0xFF10_1012, WEIGHT_SEMIBOLD);
         }

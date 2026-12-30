@@ -5,6 +5,7 @@
  *   GET  /health
  *   POST /nzb          (raw NZB XML body -> returns stream_url)
  *   GET  /stream/<id>  (HEAD & Range: bytes=a-b, multi-conn NNTP prefetch + RAM LRU cache)
+ *        ?peek=1: a look at another place. The reader's own pieces go first.
  *   POST /reload       (reload /data/usenet/config.json)
  *   POST /shutdown
  */
@@ -48,7 +49,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define UN_VERSION      "0.8.3"
+#define UN_VERSION      "0.8.4"
 #define UN_PORT         8788
 #define UN_CONF_PATH    "/data/usenet/config.json"
 #define UN_LOG_PATH     "/data/usenet/usenet.log"
@@ -1746,7 +1747,7 @@ static int header_is_local(const char *hdr, const char *name) {
 }
 
 /* Sends the video, or the asked part of it. The caller holds `n` and closes `cfd`. */
-static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb *n) {
+static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb *n, int peek) {
     const NzbFile *vf = n->video;
     const char *id_copy = n->id;
     pthread_mutex_lock(&g_nzb_mu);
@@ -1949,7 +1950,8 @@ static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb
     size_t vi = 0;
     uint64_t vbase = 0; /* position of part vi in the video */
     int blanks = 0, run = 0;
-    uint64_t reader = reader_new(), t0 = now_ms();
+    /* Number 0 comes after everybody else's. */
+    uint64_t reader = peek ? 0 : reader_new(), t0 = now_ms();
     while (pos <= r_end && !g_stop) {
         while (vi < nvols && (uint64_t)pos >= vbase + vols[vi].len) vbase += vols[vi++].len;
         if (vi >= nvols) break;
@@ -1959,7 +1961,7 @@ static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb
         size_t si = (size_t)(raw_pos / seg_sz);
         size_t soff = (size_t)(raw_pos % seg_sz);
         if (si >= file->segment_count) break;
-        if (run == 0 && r_start == 0) {
+        if (run == 0 && r_start == 0 && !peek) {
             /* The player looks at the end next: there is the list of places to jump to. */
             const NzbFile *lf = vols[nvols - 1].file;
             pthread_mutex_lock(&g_cache_mu);
@@ -1967,7 +1969,14 @@ static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb
                 (void)seg_queue(id_copy, VOL_SEG(nvols - 1, k), &lf->segments[k], reader);
             pthread_mutex_unlock(&g_cache_mu);
         }
-        schedule_seg_prefetch(id_copy, vols, nvols, vi, si, reader, run);
+        if (!peek) schedule_seg_prefetch(id_copy, vols, nvols, vi, si, reader, run);
+        else {
+            /* This piece and the next, when that much is asked for. */
+            pthread_mutex_lock(&g_cache_mu);
+            for (size_t k = 0; k < 2 && si + k < file->segment_count && (k == 0 || pos + (int64_t)(seg_sz - soff) <= r_end); k++)
+                (void)seg_queue(id_copy, VOL_SEG(vi, si + k), &file->segments[si + k], reader);
+            pthread_mutex_unlock(&g_cache_mu);
+        }
         /* The piece goes out while it arrives, up to `lim`: the end of the part or of the request. */
         uint64_t left = vols[vi].len - in_vol;
         if (left > (uint64_t)(r_end - pos + 1)) left = (uint64_t)(r_end - pos + 1);
@@ -1979,7 +1988,7 @@ static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb
             rc = seg_read(cfd, id_copy, VOL_SEG(vi, si), &file->segments[si], reader, at, 0, &wb, &n, &total, NULL, NULL);
             if (rc != 0 || n == 0) continue;
             if (n > lim - at) n = (size_t)(lim - at);
-            if (run == 0 && at == soff)
+            if (run == 0 && at == soff && !peek)
                 stream_log(id_copy, VOL_SEG(vi, si), r_start, now_ms() - t0);
             sent = send_all_fd(cfd, wb.data, n) == 0;
             at += n;
@@ -2515,11 +2524,14 @@ static void *handle_client(void *arg) {
     if (strncmp(target, "/stream/", 8) == 0 &&
         (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0)) {
         pthread_mutex_lock(&g_stat_mu); g_requests++; pthread_mutex_unlock(&g_stat_mu);
+        char *q = strchr(target, '?');
+        int peek = q && strcmp(q, "?peek=1") == 0;
+        if (peek) *q = 0;
         ActiveNzb *n = nzb_get(target + 8);
         if (n) {
             pthread_mutex_lock(&g_pool_mu); g_streams++; pthread_mutex_unlock(&g_pool_mu);
             pool_fill();
-            serve_stream(cfd, method, hdr, n);
+            serve_stream(cfd, method, hdr, n, peek);
             pthread_mutex_lock(&g_pool_mu); g_streams--; pthread_mutex_unlock(&g_pool_mu);
             nzb_put(n);
         } else {

@@ -51,6 +51,41 @@ for lap in range(3):
         r = urllib.request.urlopen(urllib.request.Request(url, headers={"Range": "bytes=%d-" % a}), timeout=30)
         got = r.read(n); bad += got != FILM[a:a + n]; r.close(); at.append(time.time() - t0)
     print("start %.2f, end %.2f, start again %.2f, resume %.2f, jump %.2f s" % tuple(at), "connections", CONNS, flush=True)
+
+# Looks at other places while a film is read at 4 MB/s, of a line that gives 12 per connection.
+def watch(url, looks):
+    """Longest wait of the reader, and the times of the looks."""
+    gaps, times, stop = [], [], []
+    def look(k):
+        rnd = random.Random(k)
+        while not stop:
+            a = rnd.randrange(0, len(FILM) - 2_100_000) // 262144 * 262144; t = time.time()
+            got = urllib.request.urlopen(urllib.request.Request(url + "&peek=1", headers={"Range": "bytes=%d-%d" % (a, a + 2097151)}), timeout=30).read()
+            assert got == FILM[a:a + 2097152], "wrong bytes in a look"
+            times.append(time.time() - t); time.sleep(0.1)
+    r = urllib.request.urlopen(urllib.request.Request(url, headers={"Range": "bytes=20000000-"}), timeout=30)
+    pos = 20_000_000; r.read(8_000_000); pos += 8_000_000
+    th = threading.Thread(target=look, args=(5,), daemon=True)
+    if looks: th.start()
+    due = time.time()
+    while pos < 60_000_000:
+        t = time.time(); got = r.read(400_000); gaps.append(time.time() - t)
+        assert got == FILM[pos:pos + 400_000], "wrong bytes for the film"
+        pos += 400_000; due += 0.1; time.sleep(max(0, due - time.time()))
+    stop.append(1); r.close()
+    if looks: th.join()
+    return max(gaps), times
+link = lambda n: "http://127.0.0.1:8787/proxy?url=" + urllib.parse.quote("http://127.0.0.1:9601/look%d.mkv" % n, safe="") + "&conns=8"
+quiet, _ = watch(link(1), False)
+before = len(REQS); busy, times = watch(link(2), True)
+print("film alone: longest wait %.0f ms | with %d looks: %.0f ms, a look takes %.0f ms" % (quiet * 1000, len(times), busy * 1000, sorted(times)[len(times) // 2] * 1000))
+assert busy < 0.35 and len(times) > 10, "the film waited for a look"
+# Too much is cut short, nobody listening is no harm, and what is there already is not asked for again.
+r = urllib.request.urlopen(urllib.request.Request(link(2) + "&peek=1", headers={"Range": "bytes=0-"})); assert len(r.read()) == 4 << 20
+for _ in range(5): urllib.request.urlopen(urllib.request.Request(link(2) + "&peek=1", headers={"Range": "bytes=70000000-73000000"})).close()
+time.sleep(1); n = len(REQS)
+urllib.request.urlopen(urllib.request.Request(link(2) + "&peek=1", headers={"Range": "bytes=59000000-59400000"})).read(); assert len(REQS) == n
+print("PASS looking at other places")
 p.terminate(); time.sleep(1)
 out = open("/tmp/sb.out").read()
 print("PASS" if not bad else "FAIL %d" % bad, "opening like the player | memory:", "clean" if "ERROR" not in out and "runtime error" not in out else out[-1500:])
