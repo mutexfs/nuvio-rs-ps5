@@ -79,6 +79,16 @@ pub fn normalize_logo_url(url: &str) -> String {
     }
 }
 
+/// "2013-05-16T00:00:00.000Z" -> "May 16, 2013", empty for anything else.
+pub fn long_date(s: &str) -> String {
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let mut parts = s.split('T').next().unwrap_or("").split('-').map(|n| n.parse::<usize>().unwrap_or(0));
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(y), Some(m), Some(d)) if y > 1800 && (1..=12).contains(&m) && (1..=31).contains(&d) => format!("{} {}, {}", MONTHS[m - 1], d, y),
+        _ => String::new(),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Episode {
     pub id: String,
@@ -118,12 +128,7 @@ impl Episode {
 
     /// "2013-05-16T00:00:00.000Z" -> "May 16, 2013".
     pub fn date_label(&self) -> String {
-        const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-        let mut parts = self.released.split('T').next().unwrap_or("").split('-').map(|n| n.parse::<usize>().unwrap_or(0));
-        match (parts.next(), parts.next(), parts.next()) {
-            (Some(y), Some(m), Some(d)) if y > 1900 && (1..=12).contains(&m) && (1..=31).contains(&d) => format!("{} {}, {}", MONTHS[m - 1], d, y),
-            _ => String::new(),
-        }
+        long_date(&self.released)
     }
 
     pub fn label(&self) -> String {

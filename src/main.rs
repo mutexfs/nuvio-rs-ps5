@@ -33,6 +33,7 @@ mod robot;
 mod streams;
 mod subtitles;
 mod extras;
+mod people;
 mod share;
 mod trailer;
 mod motion;
@@ -517,6 +518,8 @@ struct Feeds {
     /// Photos of the cast, and for which title.
     cast: u32,
     cast_for: String,
+    /// The page of a person.
+    person: u32,
     /// Not before this moment: the next try to send something, and the next sync.
     push_at: i64,
     sync_at: i64,
@@ -664,6 +667,19 @@ fn request_cast(state: &AppState, feeds: &mut Feeds) {
     feeds.cast += 1;
     feeds.cast_for = title.id.clone();
     bg::submit(Slot::Cast, feeds.cast, 0, false, Box::new(move || Got::Cast(extras::fetch_cast(&title, &names))));
+}
+
+/// Who the person on screen is, and what else they are in.
+fn request_person(state: &mut AppState, feeds: &mut Feeds) {
+    bg::cancel(Slot::Person);
+    feeds.person += 1;
+    if let Some(p) = state.people.last_mut() {
+        p.today = people::day_of(unix_now());
+        p.left = 2;
+        let who = p.who.clone();
+        submit_catalog(Slot::Person, feeds.person, 1, &feed::cinemeta("movie"), &[("search", &who.name)], None);
+        bg::submit(Slot::Person, feeds.person, 0, true, Box::new(move || Got::Person(people::fetch_facts(&who).map(Box::new))));
+    }
 }
 
 /// Most add-ons do not say how long each episode is.
@@ -1144,6 +1160,34 @@ fn pump_background(fd: c_int, state: &mut AppState, feeds: &mut Feeds, store: &m
                 }
                 log_bytes(fd, format!("[nuvio-rs] newest version: {} (this is {})", if state.update_latest.is_empty() { "unknown" } else { &state.update_latest }, app::VERSION).as_bytes());
             }
+            (Slot::Person, got) if done.gen == feeds.person && !state.people.is_empty() => {
+                match got {
+                    Got::Person(facts) => {
+                        state.person_facts(facts.map(|f| *f));
+                        // The year of birth tells people with the same name apart.
+                        if let Some(p) = state.people.last_mut() {
+                            let (name, born) = (p.who.name.clone(), p.facts.born.clone());
+                            p.left += 1;
+                            bg::submit(Slot::Person, feeds.person, 2, true, Box::new(move || Got::Bio(people::fetch_bio(&name, &born))));
+                        }
+                    }
+                    Got::Catalog(list) => state.person_films(&list),
+                    Got::Bio(s) => {
+                        if let Some(p) = state.people.last_mut() {
+                            p.bio = s;
+                        }
+                    }
+                    _ => {}
+                }
+                if let Some(p) = state.people.last_mut() {
+                    p.left = p.left.saturating_sub(1);
+                }
+                if state.person().map_or(false, |p| p.left == 0) {
+                    let n = state.person_titles().len();
+                    let p = &state.people[state.people.len() - 1];
+                    log_bytes(fd, format!("[nuvio-rs] person: {} titles, {} letters of text, photo {}", n, p.bio.len(), !p.facts.photo.is_empty()).as_bytes());
+                }
+            }
             (Slot::Cast, Got::Cast(list)) if done.gen == feeds.cast => {
                 log_bytes(fd, format!("[nuvio-rs] cast: {} people, {} photos", list.len(), list.iter().filter(|p| !p.photo.is_empty()).count()).as_bytes());
                 state.cast = list;
@@ -1360,6 +1404,10 @@ fn handle_action(
         }
         AppAction::LoadDetailMeta => {
             request_detail(state, store);
+            None
+        }
+        AppAction::LoadPerson => {
+            request_person(state, feeds);
             None
         }
         AppAction::LoadStreamsForDetail => {
@@ -3701,6 +3749,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
                 Screen::Discover,
                 Screen::Search,
                 Screen::Detail,
+                Screen::Person,
                 Screen::Streams,
                 Screen::Addons,
                 Screen::UsenetSetup,

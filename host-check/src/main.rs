@@ -38,6 +38,8 @@ mod choices;
 mod panel;
 #[path = "../../src/extras.rs"]
 mod extras;
+#[path = "../../src/people.rs"]
+mod people;
 #[path = "../../src/share.rs"]
 mod share;
 #[path = "../../src/trailer.rs"]
@@ -111,6 +113,144 @@ fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 
 fn preview_size() -> usize {
     std::env::var("NUVIO_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
+/// The way through people and titles and back, then how the page looks in every size.
+fn person_page(fb: &mut Vec<u32>, images: &mut image::ImageStore) {
+    use app::NavKey::*;
+    let shows = br#"[
+        {"self":true,"_embedded":{"show":{"name":"Talk Show","premiered":"2010-01-01","externals":{"imdb":"tt0000009"}}}},
+        {"self":false,"_embedded":{"show":{"name":"Breaking Bad","premiered":"2008-01-20","externals":{"imdb":"tt0903747"}}}},
+        {"self":false,"_embedded":{"show":{"name":"Breaking Bad","premiered":"2008-01-20","externals":{"imdb":"tt0903747"}}}},
+        {"self":false,"_embedded":{"show":{"name":"No number","premiered":null,"externals":{"imdb":null}}}},
+        {"self":false,"_embedded":{"show":{"name":"Your Honor","premiered":"2020-12-06","externals":{"imdb":"tt7440726"}}}}]"#;
+    let shows = people::parse_shows(shows);
+    assert_eq!(shows.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Breaking Bad", "Your Honor"]);
+    let v = json::parse_bytes(br#"{"id":14245,"name":"Bryan Cranston","country":{"name":"United States"},"birthday":"1956-03-07","deathday":null,"image":{"medium":"m","original":"o"}}"#).unwrap();
+    let mut facts = people::parse_facts(&v).unwrap();
+    assert_eq!((facts.id, facts.photo.as_str(), facts.died.as_str()), (14245, "o", ""));
+    facts.shows = shows;
+
+    // Two people with one name: the year of birth decides.
+    let two = r#"{"query":{"pages":[
+        {"index":2,"title":"Michelle Williams (singer)","description":"American singer (born 1979)","extract":"Tenitra Michelle Williams (born July 23, 1979) is a singer."},
+        {"index":3,"title":"List of awards received by Michelle Williams","extract":"Awards 1980"},
+        {"index":1,"title":"Michelle Williams (actress)","description":"American actress (born 1980)","extract":"Michelle Ingrid Williams (mi-SHEL; born September 9, 1980) is an actress."}]}}"#;
+    assert_eq!(people::pick_bio(two.as_bytes(), "Michelle Williams", "1979-07-23"), "Tenitra Michelle Williams (born July 23, 1979) is a singer.");
+    assert_eq!(people::pick_bio(two.as_bytes(), "michelle williams", ""), "Michelle Ingrid Williams (born September 9, 1980) is an actress.");
+    assert_eq!(people::pick_bio(two.as_bytes(), "Michelle Williams", "1950-01-01"), "");
+    assert_eq!(people::pick_bio(b"", "x", ""), "");
+    assert_eq!((people::day_of(0), people::day_of(1_798_588_800), people::day_of(951_782_400)), ("1970-01-01".into(), "2026-12-30".into(), "2000-02-29".into()));
+
+    let mut st = AppState::new();
+    st.screen = Screen::Detail;
+    st.detail_meta_idx = 8;
+    st.previous_screen = Screen::Search;
+    st.detail_section = DetailSection::Cast;
+    st.detail_cast_idx = 1;
+    let (title, who) = (st.detail_meta_idx, st.cast_list()[1].name.clone());
+    assert_eq!(st.handle_key(Select), app::AppAction::LoadPerson);
+    assert_eq!((st.screen, st.person().unwrap().who.name.clone()), (Screen::Person, who.clone()));
+    let p = st.people.last_mut().unwrap();
+    p.left = 3;
+    p.today = "2026-12-30".into();
+    gfx::render_app(fb, &st, images);
+    save_png("/work/previews/person_loading.png", fb);
+    st.person_facts(Some(facts));
+    assert_eq!(st.person().unwrap().born_line(), "Born: March 7, 1956 (age 70)  \u{2022}  United States");
+    let film = |i: usize, name: &str, year: &str| addons::MetaPreview { id: format!("tt90000{:02}", i), type_name: "movie".into(), name: name.into(), release_info: Some(year.into()), ..Default::default() };
+    let mut films: Vec<_> = (0..14).map(|i| film(i, ["Drive", "Argo", "Isle of Dogs", "Godzilla"][i % 4], &format!("{}", 2003 + i))).collect();
+    films.push(film(20, &format!("Becoming {}", who), "2024"));
+    films.push(film(21, "The 74th Primetime Emmy Awards", "2022"));
+    st.person_films(&films);
+    let years: Vec<u16> = st.person_titles().iter().map(|&i| st.metas[i].year).collect();
+    assert_eq!((years.len(), years[0]), (16, 2020));
+    assert!(years.windows(2).all(|w| w[0] >= w[1]) && st.person_has_tabs());
+    let p = st.people.last_mut().unwrap();
+    p.left = 0;
+    p.bio = "Bryan Lee Cranston (born March 7, 1956) is an American actor, director and producer. He established himself as a leading actor in both comedic and dramatic works on stage and screen. ".repeat(6);
+    st.handle_key(NextPage);
+    st.handle_key(NextPage);
+    assert_eq!(st.person_titles().len(), 2);
+    st.handle_key(PrevPage);
+    st.handle_key(PrevPage);
+    for _ in 0..3 {
+        st.handle_key(Right);
+    }
+    for (name, size) in [("small", 0), ("normal", 1), ("big", app::MENU_SIZES.len() - 1)] {
+        st.menu_size = size;
+        gfx::render_app(fb, &st, images);
+        save_png(&format!("/work/previews/person_{}.png", name), fb);
+    }
+    st.menu_size = AppState::new().menu_size;
+    st.handle_key(Up);
+    assert_eq!(st.person().unwrap().focus, people::Focus::Tabs);
+    st.handle_key(Up);
+    assert_eq!(st.person().unwrap().focus, people::Focus::Bio);
+    st.handle_key(Select);
+    assert!(st.person().unwrap().open);
+    gfx::render_app(fb, &st, images);
+    save_png("/work/previews/person_open.png", fb);
+    st.handle_key(Back);
+    st.handle_key(Down);
+    st.handle_key(Down);
+    let film = st.person_titles()[3];
+    assert_eq!(st.handle_key(Select), app::AppAction::LoadDetailMeta);
+    assert_eq!((st.screen, st.detail_meta_idx), (Screen::Detail, film));
+    st.handle_key(Back);
+    assert_eq!((st.screen, st.person().unwrap().idx), (Screen::Person, 3));
+    assert_eq!(st.handle_key(Back), app::AppAction::LoadDetailMeta);
+    assert_eq!((st.screen, st.detail_meta_idx, st.detail_cast_idx, st.detail_section, st.people.len()), (Screen::Detail, title, 1, DetailSection::Cast, 0));
+    st.handle_key(Back);
+    assert_eq!(st.screen, Screen::Search);
+
+    // From person to title to person, many times: the way back always ends.
+    let mut st = AppState::new();
+    st.screen = Screen::Detail;
+    st.detail_meta_idx = 8;
+    st.previous_screen = Screen::Home;
+    for _ in 0..12 {
+        st.detail_meta_idx = title;
+        st.detail_section = DetailSection::Cast;
+        st.detail_cast_idx = 0;
+        assert_eq!(st.handle_key(Select), app::AppAction::LoadPerson);
+        st.person_films(&films);
+        st.handle_key(Select);
+        assert_eq!(st.screen, Screen::Detail);
+    }
+    let mut n = 0;
+    while st.screen != Screen::Home {
+        st.handle_key(Back);
+        n += 1;
+        assert!(n < 40);
+    }
+    assert_eq!(st.people.len(), 0);
+
+    let list = |v: &[i64]| extras::chapter_list(v.iter().map(|&t| (t, String::new())).collect());
+    assert!(list(&[0]).is_empty() && list(&[5, 5]).is_empty());
+    let c = list(&[60_000, 0, 60_000, -1, 120_000]);
+    assert_eq!(c.iter().map(|x| x.0).collect::<Vec<_>>(), [0, 60_000, 120_000]);
+    assert_eq!([extras::chapter_at(&c, 0), extras::chapter_at(&c, 59_999), extras::chapter_at(&c, 60_000), extras::chapter_at(&c, 999_999)], [0, 0, 1, 2]);
+    // Real answers, when somebody put them there: <name>.person, .shows, .films and .bio
+    for name in std::env::var("PEOPLE").unwrap_or_default().split(',').filter(|n| !n.is_empty()) {
+        let read = |k: &str| std::fs::read(format!("/tmp/people/{}.{}", name, k)).unwrap_or_default();
+        let v = json::parse_bytes(&read("person")).unwrap();
+        let hit = v.as_array().unwrap()[0].get("person").unwrap().clone();
+        let mut f = people::parse_facts(&hit).unwrap();
+        f.shows = people::parse_shows(&read("shows"));
+        let mut st = AppState::new();
+        st.screen = Screen::Detail;
+        st.detail_meta_idx = 8;
+        st.detail_section = DetailSection::Cast;
+        st.handle_key(Select);
+        st.people[0].who.name = name.into();
+        let (born, shows) = (f.born.clone(), f.shows.len());
+        st.person_facts(Some(f));
+        st.person_films(&addons::parse_catalog_response(&read("films")));
+        println!("LIVE {} born {} shows {} titles {:?}", name, born, shows, st.person_titles().iter().map(|&i| format!("{} {}", st.metas[i].name, st.metas[i].year)).collect::<Vec<_>>());
+        println!("LIVE bio: {}", people::pick_bio(&read("bio"), name, &born).chars().take(160).collect::<String>());
+    }
+    println!("PASS people and chapters");
 }
 
 fn save_png(path: &str, fb: &[u32]) {
@@ -2022,6 +2162,7 @@ fn render_previews() {
     state.detail_section = DetailSection::Cast;
     gfx::render_app(&mut fb, &state, &mut images);
     save_png("/work/previews/detail_cast.png", &fb);
+    person_page(&mut fb, &mut images);
     state.trailer_open = true;
     state.metas[state.detail_meta_idx].trailer = String::from("HhesaQXLuRY");
     gfx::render_app(&mut fb, &state, &mut images);

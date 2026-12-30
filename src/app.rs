@@ -28,6 +28,8 @@ pub enum Screen {
     Discover,
     Search,
     Detail,
+    /// Someone from the cast (CastDetailScreen).
+    Person,
     Streams,
     Addons,
     UsenetSetup,
@@ -98,7 +100,7 @@ impl SidebarItem {
             Screen::Library => 3,
             Screen::Addons => 4,
             Screen::Settings | Screen::Account | Screen::UsenetSetup | Screen::Files => 5,
-            Screen::Detail | Screen::Streams => 0,
+            Screen::Detail | Screen::Person | Screen::Streams => 0,
         }
     }
 }
@@ -172,6 +174,7 @@ pub enum AppAction {
     /// Close, and be opened again by the stream helper.
     Restart,
     LoadDetailMeta,
+    LoadPerson,
     LoadStreamsForDetail,
     PlayStream(usize),
     /// A film on a drive, and whether to start at the beginning.
@@ -738,6 +741,8 @@ pub struct AppState {
     /// Cast with photos, and the title they belong to.
     pub cast: Vec<Person>,
     pub cast_id: String,
+    /// Pages of people that are open, the one on screen last.
+    pub people: Vec<crate::people::PersonPage>,
 
     // Library, and what is sent to the account when sharing is on
     pub library: Library,
@@ -944,6 +949,7 @@ impl AppState {
             trailer_open: false,
             cast: Vec::new(),
             cast_id: String::new(),
+            people: Vec::new(),
             library: Library::default(),
             library_type: 0,
             library_sort: 0,
@@ -1132,6 +1138,9 @@ impl AppState {
         self.from_card = false;
         self.trailer_open = false;
         self.detail_meta_idx = idx;
+        if !matches!(self.screen, Screen::Detail | Screen::Streams | Screen::Person) {
+            self.people.clear();
+        }
         self.previous_screen = match self.screen {
             Screen::Detail | Screen::Streams => self.previous_screen,
             s => s,
@@ -2348,6 +2357,7 @@ impl AppState {
             self.files.idx, self.files.items.len(),
             self.search_full as usize, self.search_row, self.search_rows.get(self.search_row).map_or(0, |r| r.col), self.search_moved as usize, opt(self.recent_focus), self.search_query.len(), self.search_kb_idx,
             self.detail_meta_idx, self.detail_season as usize, self.detail_episode_idx, self.detail_action_idx, self.detail_section as usize,
+            self.people.len(), self.person().map_or(0, |p| p.idx * 100 + p.tab * 10 + p.focus as usize * 2 + p.open as usize),
             self.detail_cast_idx, self.detail_tab, self.detail_more_idx, self.detail_scroll, self.trailer_open as usize,
             self.library_type, self.library_sort, self.library_idx, opt(self.library_filter),
             self.stream_idx, self.sort_order as usize, self.stream_filter_idx,
@@ -2432,6 +2442,7 @@ impl AppState {
                 }
                 action
             }
+            Screen::Person => self.handle_person(key),
             Screen::Streams => {
                 self.auto_source = false;
                 self.handle_streams(key)
@@ -2950,7 +2961,7 @@ impl AppState {
         AppAction::None
     }
 
-    fn detail_scroll_for(&self, section: DetailSection) -> usize {
+    pub fn detail_scroll_for(&self, section: DetailSection) -> usize {
         let is_series = self
             .current_detail_meta()
             .map(|m| m.media_type == MediaType::Series)
@@ -2979,12 +2990,16 @@ impl AppState {
         }
         if key == NavKey::Back {
             let prev = self.previous_screen;
-            self.screen = if prev == Screen::Detail || prev == Screen::Streams {
+            self.screen = if matches!(prev, Screen::Detail | Screen::Streams) || (prev == Screen::Person && self.people.is_empty()) {
                 Screen::Home
             } else {
                 prev
             };
             self.sidebar_idx = SidebarItem::screen_index(self.screen);
+            // Left before everything about the person was there.
+            if self.screen == Screen::Person && self.person().map_or(false, |p| p.left > 0) {
+                return AppAction::LoadPerson;
+            }
             return AppAction::None;
         }
         // L1 and R1 change between Cast and More Like This from anywhere in them.
@@ -3107,6 +3122,7 @@ impl AppState {
                         }
                     }
                     NavKey::Up => self.detail_section = DetailSection::Tabs,
+                    NavKey::Select => return self.open_person(),
                     _ => {}
                 }
             }

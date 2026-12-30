@@ -46,6 +46,17 @@ impl CatalogRef {
     }
 }
 
+/// Cinemeta's own list of a kind, for lookups that belong to no add-on row.
+pub fn cinemeta(kind: &str) -> CatalogRef {
+    CatalogRef {
+        base: String::from(crate::addons::DEFAULT_ADDON_URL),
+        addon_name: String::from("Cinemeta"),
+        type_name: String::from(kind),
+        id: String::from("top"),
+        ..CatalogRef::default()
+    }
+}
+
 pub fn capitalize(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for (i, c) in s.trim().chars().enumerate() {

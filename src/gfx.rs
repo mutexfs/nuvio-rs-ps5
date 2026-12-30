@@ -15,6 +15,7 @@ use crate::font::{
 use crate::image::{cover, Crop, ImageStore, Texture};
 use crate::models::{MediaType, MetaItem};
 use crate::panel::{Panel, Tab};
+use crate::people::Focus;
 use crate::streams::StreamEntry;
 use crate::subtitles::{SubtitleStyle, SubtitleCue};
 use crate::theme::*;
@@ -3314,6 +3315,154 @@ fn draw_detail_below_hero(fb: &mut [u32], state: &AppState, images: &mut ImageSt
     }
 }
 
+/// Width and height of the photo, where the text starts, its width and how many lines fit.
+/// Bigger menus leave less room: the photo gives way, the row below stays whole.
+struct PersonSpace {
+    w: usize,
+    h: usize,
+    x: usize,
+    text_w: usize,
+    lines: usize,
+}
+
+const PERSON_TOP: usize = 48;
+const PERSON_CARD_W: usize = 224; // 112dp
+const PERSON_ROW_H: usize = 88 + PERSON_CARD_W * 3 / 2 + 16 + LH_TITLE_M + 4 + LH_LABEL_M + 32;
+
+fn person_space(percent: usize) -> PersonSpace {
+    let (cw, ch) = canvas(percent);
+    let h = ch.saturating_sub(PERSON_TOP + 16 + PERSON_ROW_H).clamp(180, 480);
+    let w = h * 2 / 3;
+    let x = dp(48.0) + w + dp(32.0);
+    PersonSpace { w, h, x, text_w: cw - x - dp(48.0), lines: (h.saturating_sub(76 + LH_BODY_M + 20) / LH_BODY_M).clamp(1, 5) }
+}
+
+pub fn person_text_is_long(text: &str, percent: usize) -> bool {
+    let s = person_space(percent);
+    !text.is_empty() && wrap_lines(text, FS_BODY_M, WEIGHT_REGULAR, s.text_w, s.lines + 1).len() > s.lines
+}
+
+/// The accent colour from the left edge. So faint a change of colour shows as stripes, so the
+/// steps are mixed; at the bottom it makes room for the button hints.
+fn person_glow(fb: &mut [u32], p: &Palette) {
+    const STOPS: [(f32, u8); 5] = [(0.0, 255), (0.2, 178), (0.467, 100), (0.75, 39), (1.0, 0)];
+    const MIX: [[u32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    let wide = WIDTH * 6 / 10;
+    let part = |v: u32, at: u32| (v >> at) & 255;
+    // How much each colour goes up, in 1/65536.
+    let across: Vec<u32> = (0..wide).map(|x| sample_stops(&STOPS, x as f32 / wide as f32) as u32 * 66).collect();
+    for y in 0..HEIGHT {
+        let down = ((HEIGHT - y) as u32 * 256 / 200).min(256);
+        for (x, px) in fb[y * WIDTH..y * WIDTH + wide].iter_mut().enumerate() {
+            let a = (across[x] * down) >> 8;
+            let mix = MIX[y & 3][x & 3] * 4096;
+            let up = |at: u32| {
+                let (from, to) = (part(*px, at), part(p.secondary, at));
+                ((from * (65_025 - a) + to * a + mix) / 65_025).min(255) << at
+            };
+            *px = 0xFF00_0000 | up(16) | up(8) | up(0);
+        }
+    }
+}
+
+/// CastDetailScreen.kt: photo and text, and below them what else the person is in.
+fn draw_person(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Palette) {
+    background_fill(fb, state, p);
+    let page = match state.person() {
+        Some(page) => page,
+        None => return,
+    };
+    person_glow(fb, p);
+    let s = person_space(zoom());
+    let (x0, y0) = (dp(48.0), PERSON_TOP);
+    let r = dp(12.0);
+    // The big photo when it is here, the one from the cast row until then.
+    let (big, small) = (crate::image::card_key(&page.facts.photo), crate::image::card_key(&page.who.photo));
+    for key in [&small, &big] {
+        if !key.is_empty() {
+            images.ensure(key);
+        }
+    }
+    if !card_art(fb, images, &big, x0, y0, s.w, s.h, r) && !card_art(fb, images, &small, x0, y0, s.w, s.h, r) {
+        fill_rounded(fb, x0, y0, s.w, s.h, r, p.background_card);
+        let first: String = page.who.name.chars().take(1).collect();
+        text_center(fb, x0 + s.w / 2, y0 + s.h / 2 - 48, &first, FS_DISPLAY_L, p.text_tertiary, WEIGHT_BOLD);
+    }
+    stroke_rounded(fb, x0, y0, s.w, s.h, r, 2, p.divider);
+    if page.focus == Focus::Bio {
+        stroke_rounded(fb, x0, y0, s.w, s.h, r, dp(2.0), p.focus_ring);
+    }
+
+    text(fb, s.x, y0, &truncate_fit(&page.who.name, FS_HEADLINE_L, WEIGHT_BOLD, s.text_w), FS_HEADLINE_L, p.text_primary, WEIGHT_BOLD);
+    let mut y = y0 + 76;
+    let born = page.born_line();
+    if !born.is_empty() {
+        text(fb, s.x, y, &truncate_fit(&born, FS_BODY_M, WEIGHT_REGULAR, s.text_w), FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
+        y += LH_BODY_M + 20;
+    }
+    let lines = if page.open { (lh() - y - dp(56.0)) / LH_BODY_M } else { s.lines };
+    if page.bio.is_empty() && page.left > 0 {
+        for i in 0..s.lines.min(3) {
+            fill_rounded(fb, s.x, y + i * LH_BODY_M + 6, s.text_w * (9 - i) / 10, 24, 8, p.background_card);
+        }
+    }
+    for line in wrap_lines(&page.bio, FS_BODY_M, WEIGHT_REGULAR, s.text_w, lines) {
+        text(fb, s.x, y, &line, FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
+        y += LH_BODY_M;
+    }
+    if page.open {
+        text(fb, s.x, y + 16, "From Wikipedia", FS_BODY_S, p.text_tertiary, WEIGHT_REGULAR);
+        return;
+    }
+
+    let view = state.person_titles();
+    let mut y = y0 + s.h + 16;
+    text(fb, x0, y + 8, "Filmography", FS_TITLE_L, p.text_primary, WEIGHT_SEMIBOLD);
+    let mut x = x0 + text_width_px("Filmography", FS_TITLE_L, WEIGHT_SEMIBOLD) + dp(12.0);
+    if !view.is_empty() {
+        let n = format!("{}", view.len());
+        let w = text_width_px(&n, FS_LABEL_M, WEIGHT_MEDIUM) + dp(16.0);
+        fill_rounded(fb, x, y + 16, w, 40, 20, p.background_card);
+        text(fb, x + dp(8.0), y + 20, &n, FS_LABEL_M, p.text_tertiary, WEIGHT_MEDIUM);
+        x += w + dp(20.0);
+    }
+    if state.person_has_tabs() {
+        for (i, label) in crate::people::TABS.iter().enumerate() {
+            let (h, w) = (dp(30.0), text_width_px(label, FS_TITLE_S, WEIGHT_SEMIBOLD) + dp(28.0));
+            let on = i == page.tab;
+            let ty = y + 6;
+            fill_rounded(fb, x, ty, w, h, h / 2, if on { p.secondary } else { p.background_card });
+            text(fb, x + dp(14.0), ty + (h - LH_TITLE_S) / 2, label, FS_TITLE_S, if on { p.on_secondary } else { p.text_secondary }, if on { WEIGHT_SEMIBOLD } else { WEIGHT_MEDIUM });
+            if on && page.focus == Focus::Tabs {
+                stroke_rounded(fb, x - 6, ty - 6, w + 12, h + 12, h / 2 + 6, dp(2.0), p.focus_ring);
+            }
+            x += w + dp(10.0);
+        }
+    }
+    y += 88;
+    let (cw, ch, gap) = (PERSON_CARD_W, PERSON_CARD_W * 3 / 2, dp(12.0));
+    let fits = (lw() - x0 * 2 + gap) / (cw + gap);
+    if view.is_empty() {
+        if page.left > 0 {
+            for c in 0..fits {
+                fill_rounded(fb, x0 + c * (cw + gap), y, cw, ch, r, p.background_card);
+            }
+        } else {
+            text(fb, x0, y + 40, "Nothing else found", FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
+        }
+        return;
+    }
+    let first = panel_first(page.idx, view.len(), fits);
+    for (i, &mi) in view.iter().enumerate().skip(first).take(fits + 1) {
+        let x = x0 + (i - first) * (cw + gap);
+        if let Some(m) = state.metas.get(mi).filter(|_| x < lw()) {
+            draw_poster_card(fb, images, m, x, y, cw, ch, page.focus == Focus::Row && i == page.idx, p, true);
+        }
+    }
+    let ahead = view.iter().skip(first + fits + 1).take(fits).copied();
+    prepare_titles(state, images, (AHEAD_PERSON, page.idx, view.len(), state.people.len()), ahead);
+}
+
 fn draw_detail(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Palette) {
     background_fill(fb, state, p);
     let meta = match state.current_detail_meta() {
@@ -4967,7 +5116,7 @@ fn draw_prompts(fb: &mut [u32], x: usize, cy: usize, items: &[(&[Pad], &str)]) {
 fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
     use Pad::*;
     let mut items: Vec<(&[Pad], &str)> = Vec::new();
-    let on_detail = matches!(state.screen, Screen::Detail | Screen::Streams);
+    let on_detail = matches!(state.screen, Screen::Detail | Screen::Person | Screen::Streams);
     if state.debrid_dialog {
         if state.debrid_connected {
             items.push((&[Cross], "Disconnect"));
@@ -5059,10 +5208,23 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
                     DetailSection::Episodes => items.push((&[Cross], "Sources")),
                     DetailSection::MoreLike => items.push((&[Cross], "Details")),
                     DetailSection::Tabs => items.push((&[Cross], "Open")),
-                    DetailSection::Cast => {}
+                    DetailSection::Cast => items.push((&[Cross], "Details")),
                 }
                 if matches!(state.detail_section, DetailSection::Tabs | DetailSection::Cast | DetailSection::MoreLike) && state.detail_tabs().len() > 1 {
                     items.push((&[L1, R1], if state.current_tab() == 0 { "More Like This" } else { "Cast" }));
+                }
+                items.push((&[Circle], "Back"));
+            }
+            Screen::Person => {
+                let focus = state.person().map(|p| (p.focus, p.open));
+                match focus {
+                    Some((_, true)) => items.push((&[Cross], "Close")),
+                    Some((Focus::Bio, _)) => items.push((&[Cross], "Read more")),
+                    Some((Focus::Row, _)) if !state.person_titles().is_empty() => items.push((&[Cross], "Details")),
+                    _ => {}
+                }
+                if focus.map_or(false, |f| !f.1) && state.person_has_tabs() {
+                    items.push((&[L1, R1], "Movies / Series"));
                 }
                 items.push((&[Circle], "Back"));
             }
@@ -5179,6 +5341,7 @@ pub fn render_app(fb: &mut [u32], state: &AppState, images: &mut ImageStore) {
         Screen::Discover => draw_discover(fb, state, images, &p),
         Screen::Search => draw_search(fb, state, images, &p),
         Screen::Detail => draw_detail(fb, state, images, &p),
+        Screen::Person => draw_person(fb, state, images, &p),
         Screen::Streams => draw_streams(fb, state, images, &p),
         Screen::Addons => draw_addons(fb, state, images, &p),
         Screen::UsenetSetup => draw_usenet_setup(fb, state, images, &p),

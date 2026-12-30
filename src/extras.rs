@@ -9,11 +9,11 @@ use alloc::vec::Vec;
 use crate::json::{self, Value};
 use crate::net;
 
-fn fetch(url: &str, timeout_sec: i64) -> Option<Vec<u8>> {
+pub fn fetch(url: &str, timeout_sec: i64) -> Option<Vec<u8>> {
     net::get(net::STREAMBUF_PORT, &net::streambuf_fetch_path(url), &[], timeout_sec, 4 * 1024 * 1024).filter(|r| r.ok()).map(|r| r.body)
 }
 
-fn text(v: &Value, key: &str) -> String {
+pub fn text(v: &Value, key: &str) -> String {
     String::from(v.get(key).and_then(Value::as_str).unwrap_or("").trim())
 }
 
@@ -409,11 +409,14 @@ pub struct Person {
     pub name: String,
     pub role: String,
     pub photo: String,
+    /// Number at TVmaze, 0 when not known there.
+    pub id: u64,
 }
 
-fn person(v: &Value) -> Option<Person> {
+pub fn person(v: &Value) -> Option<Person> {
     let photo = v.get("image").map(|i| text(i, "medium")).unwrap_or_default();
-    Some(Person { name: text(v, "name"), role: String::new(), photo }).filter(|p| !p.name.is_empty())
+    let id = v.get("id").and_then(Value::as_u64).unwrap_or(0);
+    Some(Person { name: text(v, "name"), role: String::new(), photo, id }).filter(|p| !p.name.is_empty())
 }
 
 pub fn parse_show_cast(body: &[u8]) -> Vec<Person> {
