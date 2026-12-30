@@ -155,6 +155,19 @@ fn plain_title(s: &str) -> String {
     String::from(low.trim().trim_end_matches(|c: char| c.is_ascii_digit()).trim_end())
 }
 
+/// PlayerChapters.kt: in order, one per start, and only when there is another one to go to.
+pub fn chapter_list(mut all: Vec<(i64, String)>) -> Vec<(i64, String)> {
+    all.retain(|c| c.0 >= 0);
+    all.sort_by_key(|c| c.0);
+    all.dedup_by_key(|c| c.0);
+    if all.len() < 2 { Vec::new() } else { all }
+}
+
+/// The chapter that is playing.
+pub fn chapter_at(all: &[(i64, String)], pos_ms: i64) -> usize {
+    all.iter().rposition(|c| c.0 <= pos_ms).unwrap_or(0)
+}
+
 /// Chapters named after a part, nothing looser: "The Opening Scene" is a scene.
 pub fn from_chapters(chapters: &[(i64, String)], dur_ms: i64) -> Vec<Skip> {
     if chapters.len() < 2 || dur_ms <= 0 {

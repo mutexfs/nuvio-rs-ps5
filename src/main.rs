@@ -2234,9 +2234,10 @@ unsafe fn run_playback_loop(
     let mut chapters: Vec<(i64, String)> = Vec::new();
     let mut name_buf = [0u8; 200];
     let mut start_ms = 0i64;
-    while prefs.title.is_some() && chapters.len() < 400 && nuvio_player_chapter(chapters.len() as c_int, &mut start_ms, name_buf.as_mut_ptr() as *mut c_char, name_buf.len() as c_int) == 0 {
+    while (prefs.title.is_some() || prefs.file.is_some()) && chapters.len() < 400 && nuvio_player_chapter(chapters.len() as c_int, &mut start_ms, name_buf.as_mut_ptr() as *mut c_char, name_buf.len() as c_int) == 0 {
         chapters.push((start_ms, String::from(cstr_to_str(name_buf.as_ptr() as *const c_char))));
     }
+    let chapters = extras::chapter_list(chapters);
     let named_parts = extras::from_chapters(&chapters, dur_ms);
     let mut skips = named_parts.clone();
     if let Some(t) = prefs.title.clone() {
@@ -2285,6 +2286,8 @@ unsafe fn run_playback_loop(
     let mut subtitle = String::new();
     let mut sub_at = 0i64;
     let mut track_menu = false;
+    // The list of chapters is open, with this one in focus.
+    let mut chapter_menu: Option<usize> = None;
     let mut tracks_panel = Panel::new(
         panel_tracks(&tracks, player_tracks::TRACK_KIND_AUDIO),
         panel_tracks(&tracks, player_tracks::TRACK_KIND_SUBTITLE),
@@ -2440,12 +2443,12 @@ unsafe fn run_playback_loop(
         if part.map(|s| s.part) != skip_part.map(|s| s.part) {
             skip_left = SKIP_SHOW_MS;
         }
-        if part.is_some() && !osd_was_on && !track_menu && !paused {
+        if part.is_some() && !osd_was_on && !track_menu && chapter_menu.is_none() && !paused {
             skip_left -= now - last_pass;
         }
         last_pass = now;
         skip_part = part;
-        let skip_now = part.is_some() && !track_menu && (skip_left > 0 || osd_was_on);
+        let skip_now = part.is_some() && !track_menu && chapter_menu.is_none() && (skip_left > 0 || osd_was_on);
         if skip_now != skip_shown || (skip_now && !osd_was_on && now - skip_drawn > 200) {
             skip_shown = skip_now;
             skip_drawn = now;
@@ -2471,8 +2474,39 @@ unsafe fn run_playback_loop(
             bar.show(now + OSD_MS);
             dirty = true;
         }
-        if track_menu {
-            let stick = |v: u8| if v < 50 { -1 } else if v > 205 { 1 } else { 0 };
+        let stick = |v: u8| if v < 50 { -1 } else if v > 205 { 1 } else { 0 };
+        if let Some(at) = chapter_menu {
+            let dir = if held & ps5_io::BTN_UP != 0 || stick(pd.left_stick_y) < 0 {
+                1
+            } else if held & ps5_io::BTN_DOWN != 0 || stick(pd.left_stick_y) > 0 {
+                2
+            } else {
+                0
+            };
+            let last = chapters.len() - 1;
+            let mut to = at;
+            if menu_hold.step(dir, now).is_some() {
+                to = if dir == 1 { at.saturating_sub(1) } else { (at + 1).min(last) };
+            }
+            if pressed & ps5_io::BTN_L1 != 0 {
+                to = at.saturating_sub(5);
+            }
+            if pressed & ps5_io::BTN_R1 != 0 {
+                to = (at + 5).min(last);
+            }
+            dirty |= to != at;
+            chapter_menu = Some(to);
+            if pressed & ps5_io::BTN_CIRCLE != 0 {
+                chapter_menu = None;
+            } else if pressed & ps5_io::BTN_CROSS != 0 {
+                chapter_menu = None;
+                pos_ms = chapters[to].0;
+                nuvio_player_seek_to(pos_ms);
+                wait_since = now;
+                wait_logged = true;
+                log_bytes(fd, format!("[nuvio-rs] chapter {} of {}: {} s", to + 1, chapters.len(), pos_ms / 1000).as_bytes());
+            }
+        } else if track_menu {
             let (dir, key) = if held & ps5_io::BTN_UP != 0 || stick(pd.left_stick_y) < 0 {
                 (1, NavKey::Up)
             } else if held & ps5_io::BTN_DOWN != 0 || stick(pd.left_stick_y) > 0 {
@@ -2576,6 +2610,13 @@ unsafe fn run_playback_loop(
                 tracks_panel.audio = panel_tracks(&tracks, player_tracks::TRACK_KIND_AUDIO);
                 tracks_panel.open(audio_sel, sub_sel);
                 menu_hold = Hold::new();
+            }
+            if pressed & (ps5_io::BTN_UP | ps5_io::BTN_DOWN) != 0 && !chapters.is_empty() {
+                scrub = None;
+                chapter_menu = Some(extras::chapter_at(&chapters, pos_ms));
+                // The press that opened the list does not move in it.
+                menu_hold = Hold::new();
+                menu_hold.step(if pressed & ps5_io::BTN_UP != 0 { 1 } else { 2 }, now);
             }
             // Left / Right and L1 / R1 move a marker; the jump happens once, when
             // the buttons have been still for a moment.
@@ -2699,7 +2740,7 @@ unsafe fn run_playback_loop(
             }
         }
 
-        let osd_on = bar.on(now, paused) || scrub.is_some() || waiting && now - wait_since > 250;
+        let osd_on = bar.on(now, paused) || scrub.is_some() || chapter_menu.is_some() || waiting && now - wait_since > 250;
         let shown_pos = scrub.unwrap_or(pos_ms);
         if osd_on && shown_pos / 1000 != shown_sec {
             shown_sec = shown_pos / 1000;
@@ -2764,14 +2805,19 @@ unsafe fn run_playback_loop(
                     spinner,
                     stuck: waiting && now - wait_since > STUCK_MS,
                     scrubbing: scrub.is_some(),
+                    chapters: !chapters.is_empty(),
+                    list_open: chapter_menu.is_some(),
                     preview: if look_state >= 0 { Some(gfx::Preview { picture: &look_pic, here: look_state > 0 }) } else { None },
                 });
                 if let Some(s) = skip_part.filter(|_| skip_shown) {
                     let left = if osd_on { None } else { Some(skip_left as f32 / SKIP_SHOW_MS as f32) };
                     gfx::render_skip_button(osd_fb, extras::label(&s, &skips), left, !osd_on, &prefs.palette);
                 }
-                if sub_image && !waiting && look_state < 0 {
+                if sub_image && !waiting && look_state < 0 && chapter_menu.is_none() {
                     nuvio_player_subtitle_image_draw(osd_fb.as_mut_ptr(), gfx::WIDTH as c_int, gfx::HEIGHT as c_int, if osd_on { gfx::osd_top() as c_int } else { gfx::HEIGHT as c_int });
+                }
+                if let Some(at) = chapter_menu {
+                    gfx::render_chapters(osd_fb, &chapters, pos_ms, dur_ms, at, &prefs.palette);
                 }
             }
         }

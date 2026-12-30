@@ -2212,6 +2212,8 @@ fn render_previews() {
         spinner: None,
         stuck: false,
         scrubbing: false,
+        chapters: true,
+        list_open: false,
         preview: None,
     };
     gfx::render_player_overlay(&mut fb, &osd);
@@ -2255,6 +2257,16 @@ fn render_previews() {
         save_png("/work/previews/sources_scrolled.png", &fb);
         state.screen = keep;
     }
+    gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
+    let all: Vec<(i64, String)> = ["Prologue", "The Farm", "", "A very long name of a chapter that does not fit in one line of the list", "Docking", "Tesseract", "Epilogue"].iter().cycle().take(23).enumerate().map(|(i, s)| (i as i64 * 431_000, String::from(*s))).collect();
+    for zoom in [80, 100, 150] {
+        gfx::set_zoom(zoom);
+        gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
+        gfx::render_player_overlay(&mut fb, &gfx::PlayerOsd { list_open: true, ..osd });
+        gfx::render_chapters(&mut fb, &all[..if zoom == 80 { 5 } else { 23 }], 2_536_000, 10_140_000, if zoom == 100 { 5 } else if zoom == 80 { 0 } else { 22 }, &theme::Palette::for_theme(state.theme, false));
+        save_png(&format!("/work/previews/chapters_{}.png", zoom), &fb);
+    }
+    gfx::set_zoom(state.player_zoom());
     gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
     let seeking = gfx::PlayerOsd {
         position_text: "1:12:40",

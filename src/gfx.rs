@@ -4952,7 +4952,7 @@ fn prompts_width(items: &[(&[Pad], &str)]) -> usize {
 
 fn draw_prompts(fb: &mut [u32], x: usize, cy: usize, items: &[(&[Pad], &str)]) {
     let mut x = x;
-    for (pads, label) in items {
+    for (pads, label) in items.iter().filter(|i| !i.1.is_empty()) {
         for pad in pads.iter() {
             draw_pad_glyph(fb, *pad, x, cy);
             x += pad_glyph_w(*pad) + PROMPT_GAP_KEY;
@@ -5245,6 +5245,10 @@ pub struct PlayerOsd<'a> {
     pub stuck: bool,
     /// The bar shows a place that has not been jumped to yet.
     pub scrubbing: bool,
+    /// The file has chapters to choose from.
+    pub chapters: bool,
+    /// That list is open: it has its own hints and covers the subtitles.
+    pub list_open: bool,
     /// The film at that place. None when there are no pictures of this film.
     pub preview: Option<Preview<'a>>,
 }
@@ -5482,13 +5486,16 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
         let hud_line = fit_text(&format!("Audio: {}   \u{b7}   Subtitles: {}", osd.audio_label, osd.sub_label), 24.0, WEIGHT_REGULAR, right - left);
         draw_text_shadow_weight(fb, left, bar_y + 68, &hud_line, 24.0, C_NEUTRAL_200, WEIGHT_REGULAR, 1);
         // Controls hint
-        draw_prompts(fb, left, bottom - 44, &[
-            (&[Pad::Cross], if osd.scrubbing { "Go here" } else if osd.paused { "Resume" } else { "Pause" }),
-            (&[Pad::DpadH], "Seek (hold: faster)"),
-            (&[Pad::L1, Pad::R1], "60 s"),
-            (&[Pad::Square], "Audio & Subtitles"),
-            (&[Pad::Circle], if osd.scrubbing { "Cancel" } else if osd.stuck { "Back" } else { "Hide" }),
-        ]);
+        if !osd.list_open {
+            draw_prompts(fb, left, bottom - 44, &[
+                (&[Pad::Cross], if osd.scrubbing { "Go here" } else if osd.paused { "Resume" } else { "Pause" }),
+                (&[Pad::DpadH], "Seek (hold: faster)"),
+                (&[Pad::L1, Pad::R1], "60 s"),
+                (&[Pad::Square], "Audio & Subtitles"),
+                (if osd.chapters { &[Pad::DpadV] } else { &[] }, if osd.chapters { "Chapters" } else { "" }),
+                (&[Pad::Circle], if osd.scrubbing { "Cancel" } else if osd.stuck { "Back" } else { "Hide" }),
+            ]);
+        }
     }
     if let Some(ms) = osd.spinner {
         ov_rounded(fb, lw() / 2 - 72, lh() / 2 - 72, 144, 144, 72, 0x7300_0000);
@@ -5496,7 +5503,7 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
     }
 
     // Subtitles (always visible when cue active)
-    if !osd.subtitle_text.is_empty() {
+    if !osd.subtitle_text.is_empty() && !osd.list_open {
         render_subtitle(fb, osd.subtitle_text, osd.sub_style, if osd_h { zp(OSD_H) } else { SUB_BOTTOM });
     }
 }
@@ -5527,6 +5534,75 @@ pub fn render_skip_button(fb: &mut [u32], label: &str, left: Option<f32>, cross:
         let bw = ((w - r * 2) as f32 * f.clamp(0.0, 1.0)) as usize;
         ov_rect(fb, x + r, y + h - 6, bw, 6, alpha(ink, 0xB0));
     }
+}
+
+fn place_text(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+/// ChaptersSidePanel.kt: the chapters of the file, from the right edge.
+pub fn render_chapters(fb: &mut [u32], all: &[(i64, String)], pos_ms: i64, dur_ms: i64, focus: usize, p: &Palette) {
+    if fb.len() < WIDTH * HEIGHT || all.is_empty() {
+        return;
+    }
+    let size = zoom();
+    set_zoom(size.min(125));
+    let w = dp(520.0);
+    let x0 = lw() - w;
+    let r = dp(16.0);
+    fill_rounded(fb, x0, 0, w + r, lh(), r, p.background_elevated);
+    let (x, w) = (x0 + dp(24.0), w - dp(48.0));
+    text(fb, x, dp(24.0), &format!("Chapters ({})", all.len()), FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
+    let top = dp(24.0) + LH_HEADLINE_M + dp(16.0);
+    let bottom = lh() - dp(56.0);
+    let (h, more, gap) = (dp(24.0) + LH_TITLE_M, dp(8.0) + LH_BODY_S, dp(8.0));
+    let now = crate::extras::chapter_at(all, pos_ms);
+    let visible = ((bottom - top).saturating_sub(more) + gap) / (h + gap);
+    let first = panel_first(focus, all.len(), visible);
+    let mut y = top;
+    for (i, (start, title)) in all.iter().enumerate().skip(first).take(visible) {
+        let here = i == now;
+        let card_h = if here { h + more } else { h };
+        let on = i == focus;
+        fill_rounded(fb, x, y, w, card_h, dp(12.0), if on { p.focus_background } else { p.background_card });
+        if on {
+            stroke_rounded(fb, x, y, w, card_h, dp(12.0), dp(2.0), p.focus_ring);
+        }
+        let (tx, ty) = (x + dp(14.0), y + dp(12.0));
+        if here {
+            let (cx, cy) = ((tx + dp(14.0)) as i32, (ty + LH_TITLE_M / 2) as i32);
+            fill_triangle(fb, cx - 9, cy - 13, cx + 13, cy, cx - 9, cy + 13, p.secondary);
+        } else {
+            text_center(fb, tx + dp(14.0), ty + (LH_TITLE_M - LH_LABEL_L) / 2, &format!("{}", i + 1), FS_LABEL_L, p.text_tertiary, WEIGHT_MEDIUM);
+        }
+        let time = place_text(*start);
+        let time_w = text_width_px(&time, FS_BODY_M, WEIGHT_REGULAR);
+        let end = x + w - dp(14.0);
+        text_right(fb, end, ty + (LH_TITLE_M - LH_BODY_M) / 2, &time, FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
+        let name_x = tx + dp(40.0);
+        let name = if title.trim().is_empty() { format!("Chapter {}", i + 1) } else { String::from(title.trim()) };
+        let ink = if here { p.secondary } else { p.text_primary };
+        text(fb, name_x, ty, &truncate_fit(&name, FS_TITLE_M, WEIGHT_MEDIUM, end - time_w - dp(12.0) - name_x), FS_TITLE_M, ink, WEIGHT_MEDIUM);
+        if here {
+            let stop = all.get(i + 1).map_or(dur_ms, |c| c.0);
+            let left = format!("{} left", place_text(stop - pos_ms));
+            let lw = text_width_px(&left, FS_BODY_S, WEIGHT_REGULAR);
+            let ly = ty + LH_TITLE_M + dp(8.0);
+            text_right(fb, end, ly, &left, FS_BODY_S, p.text_tertiary, WEIGHT_REGULAR);
+            let bw = end - lw - dp(10.0) - name_x;
+            let part = ((pos_ms - start) as f32 / (stop - start).max(1) as f32).clamp(0.0, 1.0);
+            fill_rounded(fb, name_x, ly + 12, bw, 8, 4, 0xFF4A_4A4E);
+            let done = (bw as f32 * part) as usize;
+            if done >= 8 {
+                fill_rounded(fb, name_x, ly + 12, done, 8, 4, p.secondary);
+            }
+        }
+        y += card_h + gap;
+    }
+    panel_more(fb, x, w, top, bottom, first, visible, all.len());
+    draw_prompts(fb, x, lh() - dp(28.0), &[(&[Pad::Cross], "Go here"), (&[Pad::Circle], "Close")]);
+    set_zoom(size);
 }
 
 /// PlayerOverlayScaffold: black from the left and the top over a light tint.
