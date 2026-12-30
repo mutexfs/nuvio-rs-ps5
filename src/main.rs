@@ -296,6 +296,39 @@ fn start_helpers(fd: c_int) {
     }
 }
 
+/// Opened again before the update was in place: this is still the old version. Waits for
+/// the end, closes, and the helper opens the new one. Goes on when there is nothing to wait for.
+unsafe fn finish_update(fd: c_int) {
+    let ask = || net::get(net::STREAMBUF_PORT, "/update", &[], 2, 4096).filter(|r| r.ok()).map(|r| r.body);
+    if !ask().map_or(false, |b| AppState::update_in_the_way(&b)) || !net::relaunch() {
+        return;
+    }
+    log_bytes(fd, b"[nuvio-rs] opened during an update: waiting for it");
+    let mut fb = vec![0u32; gfx::WIDTH * gfx::HEIGHT];
+    let mut images = ImageStore::new();
+    let mut screen = gfx::LoadingScreen::new(None);
+    let t0 = nuvio_now_ms();
+    let mut asked = t0;
+    while nuvio_now_ms() - t0 < 60_000 {
+        let now = nuvio_now_ms();
+        screen.draw(&mut fb, &mut images, now as u32, "Finishing the update.", None);
+        present(&fb);
+        if now - asked > 500 {
+            asked = now;
+            match ask() {
+                Some(b) if b.windows(14).any(|w| w == b"\"state\":\"done\"") => {
+                    log_bytes(fd, b"[nuvio-rs] the update is in place: restarting");
+                    finish_via_system_exit();
+                }
+                Some(b) if AppState::update_in_the_way(&b) => {}
+                // It failed: the old files are back and this version goes on.
+                _ => break,
+            }
+        }
+        ps5_io::usleep(16_000);
+    }
+}
+
 /// Starts the helpers behind a loading screen. Circle goes on without them.
 unsafe fn wait_for_helpers(fd: c_int, pad: c_int, state: &mut AppState) {
     let mut fb = vec![0u32; gfx::WIDTH * gfx::HEIGHT];
@@ -1308,7 +1341,7 @@ fn handle_action(
 ) -> Option<(String, String)> {
     match action {
         AppAction::None => None,
-        AppAction::ExitApp => None,
+        AppAction::ExitApp | AppAction::Restart => None,
         AppAction::UpdateStart => {
             let version = state.update_latest.clone();
             log_bytes(fd, format!("[nuvio-rs] update to {} started", version).as_bytes());
@@ -3009,7 +3042,12 @@ fn run_interactive_ui(
                                     _ => {}
                                 }
                             }
-                            if action == AppAction::ExitApp {
+                            if action == AppAction::Restart {
+                                // Without the helper it only closes.
+                                let ok = net::relaunch();
+                                log_bytes(fd, format!("[nuvio-rs] restart: helper opens it again={}", ok).as_bytes());
+                            }
+                            if matches!(action, AppAction::ExitApp | AppAction::Restart) {
                                 nuvio_sfx_stop();
                                 if pad_handle >= 0 {
                                     ps5_io::scePadClose(pad_handle);
@@ -3518,6 +3556,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
         // The first picture is up before anything that can take long.
         let pad = open_pad(user_id);
         if gfx_rc == 0 {
+            finish_update(fd);
             wait_for_helpers(fd, pad, &mut state);
         } else {
             start_helpers(fd);

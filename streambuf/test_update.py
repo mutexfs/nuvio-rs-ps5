@@ -214,6 +214,41 @@ for odd in (b"", b"{}", b'{"attribute": "x"}', b'{"attribute2": 5}', b'{"attribu
 os.remove(APP + "/sce_sys/param.json"); assert output("0") == 409 and not os.path.exists(APP + "/sce_sys/param.json.new")
 print("PASS HDR or SDR for the whole app")
 
+# The app asks to be opened again: once, only after it closed, and after the update when there is one.
+def again():
+    s = socket.create_connection(("127.0.0.1", 8787)); s.sendall(b"POST /relaunch HTTP/1.1\r\nHost: 127.0.0.1:8787\r\nContent-Length: 0\r\n\r\n")
+    assert b" 200 " in s.recv(999); return s
+opened = lambda: open("/tmp/opened").read().count("open") if os.path.exists("/tmp/opened") else 0
+def wait_open(n):
+    end = time.time() + 15
+    while opened() < n and time.time() < end: time.sleep(0.05)
+    time.sleep(2.5); assert opened() == n, (opened(), n)
+assert opened() == 0
+r = again(); time.sleep(2.5); assert opened() == 0; r.close(); wait_open(1)
+print("PASS restart without an update")
+install(OLD); offer("0.14.8", good, sign("0.14.8", good))
+s, _ = press("0.14.8"); until("ready"); r = again(); time.sleep(1); assert on_disk() == OLD and opened() == 1
+s.close(); r.close(); seen = 0
+while opened() < 2:
+    seen += 1; assert seen < 600; time.sleep(0.02)
+assert on_disk() == NEW; wait_open(2); assert status()["state"] == "idle"
+print("PASS restart with an update: opened once, after every file is in place")
+# Closed by hand and opened again at once: the old version asks, waits for the end, and closes.
+install(OLD); s, _ = press("0.14.8"); until("ready"); s.close(); r = again(); until("done"); assert on_disk() == NEW; time.sleep(2.5); assert opened() == 2
+r.close(); wait_open(3)
+s, _ = press("0.14.8"); until("ready"); s.close(); until("done"); r = again(); r.close(); wait_open(4); assert status()["state"] == "idle"
+print("PASS opened too early, and just after the end")
+# It cannot be installed: the old version comes back, but not when it is open already.
+def broken():
+    install(OLD); os.remove(APP + "/sce_sys/icon0.png"); os.makedirs(APP + "/sce_sys/icon0.png/x")
+broken(); s, _ = press("0.14.8"); until("ready"); r = again(); s.close(); r.close(); until("failed", "idle"); wait_open(5)
+broken(); s, _ = press("0.14.8"); until("ready"); s.close(); r = again(); until("failed"); r.close(); wait_open(5)
+# Two at once, and closing without asking.
+r, r2 = again(), again(); r.close(); time.sleep(2.5); assert opened() == 5; r2.close(); wait_open(6)
+install(OLD); s, _ = press("0.14.8"); until("ready"); s.close(); until("done"); wait_open(6)
+s = socket.create_connection(("127.0.0.1", 8787)); s.sendall(b"POST /relaunch HTTP/1.1\r\nOrigin: https://evil.example\r\nContent-Length: 0\r\n\r\n"); assert b" 403 " in s.recv(999); s.close(); wait_open(6)
+print("PASS restart after a failure, twice at once, and never unasked")
+
 # 6. Two presses, then a new helper is started during the swap.
 install(OLD); offer("0.14.8", good, sign("0.14.8", good))
 s, _ = press("0.14.8"); s2, _ = press("0.14.8"); until("ready"); s.close(); time.sleep(1); assert status()["state"] == "ready"

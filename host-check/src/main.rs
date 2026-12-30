@@ -1262,8 +1262,26 @@ fn test_live_sources() {
     st.update_progress(None);
     assert!(matches!(st.update_stage, app::UpdateStage::Failed(_)));
     st.update_progress(Some(b"{\"state\":\"ready\"}"));
-    assert_eq!(st.handle_key(NavKey::Select), AppAction::ExitApp);
+    assert_eq!(st.handle_key(NavKey::Select), AppAction::Restart);
     st.update_stage = app::UpdateStage::Idle;
+    // Opened again while a newer version is being put in, or just was.
+    for (state, version, wait) in [("ready", "99.0.0", true), ("install", "99.0.0", true), ("done", "99.0.0", true), ("failed", "99.0.0", false), ("idle", "", false), ("done", app::VERSION, false), ("done", "0.1.0", false)] {
+        let body = format!("{{\"state\":\"{}\",\"version\":\"{}\"}}", state, version);
+        assert_eq!(AppState::update_in_the_way(body.as_bytes()), wait, "{}", body);
+    }
+    assert!(!AppState::update_in_the_way(b"") && !AppState::update_in_the_way(b"{\"state\":\"ready\"}"));
+    // The switch for the picture brings a button to restart, and takes it away again.
+    {
+        let mut hs = AppState::new();
+        hs.settings_category = 3;
+        let has = |hs: &AppState| hs.settings_rows().iter().position(|r| r.id == app::SettingId::Restart);
+        assert!(has(&hs).is_none());
+        hs.settings_hdr = !hs.settings_hdr;
+        let at = has(&hs).expect("a restart button");
+        assert!(hs.settings_rows()[at - 1].id == app::SettingId::Hdr);
+        hs.settings_hdr = !hs.settings_hdr;
+        assert!(has(&hs).is_none());
+    }
     st.handle_key(NavKey::Back);
     st.handle_key(NavKey::Down);
     assert!(!st.update_info && st.update_focus == 0 && st.home_row == 0 && st.home_col == col && st.update_bar().is_some());

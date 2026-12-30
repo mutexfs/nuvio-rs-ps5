@@ -6,6 +6,10 @@
  *   GET  /update
  *        {"state":"download","percent":40,"version":"0.14.8","error":""}
  *
+ *   POST /relaunch
+ *        The app is about to close: open it again, after the update when there is one.
+ *        The app keeps this connection open too.
+ *
  *   POST /output?hdr=0
  *        Tells the console, from the next start on, that the app has no HDR. {"was":true}
  *
@@ -42,6 +46,8 @@
 static pthread_mutex_t g_up_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     int busy, percent, holders;
+    int waiters;  /* connections of /relaunch: the app is still open */
+    int relaunch; /* 1 asked for, 2 a thread sees to it */
     char state[16], version[24], error[24];
 } g_up = { .state = "idle" };
 
@@ -574,6 +580,88 @@ static const char *up_run(const char *version) {
     return err;
 }
 
+/* Opens the app. The system's functions are looked up here and not linked, so a console
+ * without them only loses this and not the whole helper. */
+#ifdef UP_TEST_LAUNCH
+static int up_launch(void) {
+    FILE *f = fopen(UP_TEST_LAUNCH, "a");
+    if (!f) return -1;
+    fputs("open\n", f);
+    return fclose(f);
+}
+#else
+int sceKernelLoadStartModule(const char *path, size_t args, const void *argp, uint32_t flags, void *opt, int *res);
+int sceKernelDlsym(int handle, const char *name, void **out);
+
+typedef struct {
+    uint32_t size, user, opt;
+    uint64_t crash_report;
+    uint32_t check_flag;
+} UpLaunch;
+
+static void *up_sym(int lib, const char *name) {
+    void *p = NULL;
+    if (lib <= 0 || sceKernelDlsym(lib, name, &p) != 0) p = NULL;
+    if (!p) sb_log("relaunch: no %s (lib 0x%x)", name, (unsigned)lib);
+    return p;
+}
+
+static int up_launch(void) {
+    int sys = sceKernelLoadStartModule("/system/common/lib/libSceSystemService.sprx", 0, NULL, 0, NULL, NULL);
+    int usr = sceKernelLoadStartModule("/system/common/lib/libSceUserService.sprx", 0, NULL, 0, NULL, NULL);
+    int (*running)(void), (*title)(int, char *), (*init)(void *), (*user)(uint32_t *), (*launch)(const char *, char **, UpLaunch *);
+    *(void **)&running = up_sym(sys, "sceSystemServiceGetAppIdOfRunningBigApp");
+    *(void **)&title = up_sym(sys, "sceSystemServiceGetAppTitleId");
+    *(void **)&launch = up_sym(sys, "sceSystemServiceLaunchApp");
+    *(void **)&init = up_sym(usr, "sceUserServiceInitialize");
+    *(void **)&user = up_sym(usr, "sceUserServiceGetForegroundUser");
+    if (!running || !title || !launch || !init || !user) return -1;
+    /* The app may still be closing. Something else that was opened meanwhile is left alone. */
+    for (int i = 0; ; i++) {
+        char id[32] = {0};
+        int app = running();
+        if (app <= 0) break;
+        (void)title(app, id);
+        if (strcmp(id, UP_ID) != 0 || i >= 20 || g_stop) { sb_log("relaunch: %s is open", id); return -1; }
+        struct timespec w = { 0, 500000000L };
+        nanosleep(&w, NULL);
+    }
+    UpLaunch c;
+    memset(&c, 0, sizeof(c));
+    c.size = sizeof(c);
+    (void)init(NULL);
+    int rc = user(&c.user);
+    if (rc != 0) { sb_log("relaunch: no user 0x%x", (unsigned)rc); return -1; }
+    char *argv[] = { NULL };
+    rc = launch(UP_ID, argv, &c);
+    sb_log("relaunch: 0x%x", (unsigned)rc);
+    return rc < 0 ? -1 : 0;
+}
+#endif
+
+static void *up_relaunch_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&g_up_mu);
+        int open = g_up.waiters + g_up.holders;
+        pthread_mutex_unlock(&g_up_mu);
+        if (!open || g_stop) break;
+        struct timespec w = { 0, 200000000L };
+        nanosleep(&w, NULL);
+    }
+    struct timespec s = { 1, 500000000L };
+    if (!g_stop) nanosleep(&s, NULL);
+    pthread_mutex_lock(&g_up_mu);
+    /* Said once: a version that is still the old one does not go round in circles. */
+    if (!g_up.busy) snprintf(g_up.state, sizeof(g_up.state), "idle");
+    pthread_mutex_unlock(&g_up_mu);
+    if (!g_stop) (void)up_launch();
+    pthread_mutex_lock(&g_up_mu);
+    g_up.relaunch = 0;
+    pthread_mutex_unlock(&g_up_mu);
+    return NULL;
+}
+
 static void *up_thread(void *arg) {
     (void)arg;
     char v[24];
@@ -585,8 +673,50 @@ static void *up_thread(void *arg) {
     up_set(err ? "failed" : "done", err ? 0 : 100, err ? err : "");
     pthread_mutex_lock(&g_up_mu);
     g_up.busy = 0;
+    /* It failed and the old version was opened again already: that one just goes on. */
+    if (err && g_up.waiters > 0 && g_up.relaunch == 1) g_up.relaunch = 0;
+    int again = g_up.relaunch == 1;
+    if (again) g_up.relaunch = 2;
     pthread_mutex_unlock(&g_up_mu);
+    if (again) (void)up_relaunch_thread(NULL);
     return NULL;
+}
+
+/* Until the app is gone: its end of the connection closes with it. */
+static void up_hold(int cfd) {
+    char b[16];
+    for (;;) {
+        ssize_t n = recv(cfd, b, sizeof(b), 0);
+        if (n > 0 || (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && !g_stop)) continue;
+        break;
+    }
+}
+
+static void handle_relaunch(int cfd, const char *method) {
+    if (strcmp(method, "POST") != 0 || !peer_is_loopback(cfd)) {
+        send_json(cfd, 400, "Bad Request", "{\"error\":\"not possible\"}");
+        close(cfd);
+        return;
+    }
+    pthread_mutex_lock(&g_up_mu);
+    g_up.waiters++;
+    int start = !g_up.busy && g_up.relaunch != 2;
+    if (g_up.relaunch != 2) g_up.relaunch = start ? 2 : 1;
+    pthread_mutex_unlock(&g_up_mu);
+    int ok = 1;
+    if (start && spawn_detached(up_relaunch_thread, NULL) != 0) {
+        ok = 0;
+        pthread_mutex_lock(&g_up_mu);
+        g_up.relaunch = 0;
+        pthread_mutex_unlock(&g_up_mu);
+    }
+    if (ok) send_json(cfd, 200, "OK", "{\"ok\":true}");
+    else send_json(cfd, 500, "Error", "{\"error\":\"not possible\"}");
+    if (ok) up_hold(cfd);
+    pthread_mutex_lock(&g_up_mu);
+    g_up.waiters--;
+    pthread_mutex_unlock(&g_up_mu);
+    close(cfd);
 }
 
 static void handle_update(int cfd, const char *method, const char *query) {
@@ -624,13 +754,7 @@ static void handle_update(int cfd, const char *method, const char *query) {
         pthread_mutex_unlock(&g_up_mu);
     }
     send_json(cfd, 200, "OK", "{\"ok\":true}");
-    /* Until the app is gone: its end of this connection closes with it. */
-    char b[16];
-    for (;;) {
-        ssize_t n = recv(cfd, b, sizeof(b), 0);
-        if (n > 0 || (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && !g_stop)) continue;
-        break;
-    }
+    up_hold(cfd);
     pthread_mutex_lock(&g_up_mu);
     g_up.holders--;
     pthread_mutex_unlock(&g_up_mu);

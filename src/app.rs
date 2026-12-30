@@ -169,6 +169,8 @@ pub const EXIT_TOAST: &str = "Press Circle again to exit";
 pub enum AppAction {
     None,
     ExitApp,
+    /// Close, and be opened again by the stream helper.
+    Restart,
     LoadDetailMeta,
     LoadStreamsForDetail,
     PlayStream(usize),
@@ -275,6 +277,7 @@ pub const MAX_RECENT_SEARCHES: usize = 8;
 /// used by both the renderer and the controller handler.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum SettingId {
+    Restart,
     SwitchProfile,
     Theme,
     Amoled,
@@ -2224,7 +2227,7 @@ impl AppState {
     fn handle_update_banner(&mut self, key: NavKey) -> bool {
         if self.update_info {
             match (key, &self.update_stage) {
-                (NavKey::Select, UpdateStage::Ready) => self.update_action = AppAction::ExitApp,
+                (NavKey::Select, UpdateStage::Ready) => self.update_action = AppAction::Restart,
                 (NavKey::Select, UpdateStage::Failed(_)) => self.update_begin(),
                 (NavKey::Back, _) => self.update_info = false,
                 _ => {}
@@ -2296,6 +2299,16 @@ impl AppState {
                 _ => "The download did not finish. Press Cross to try again.",
             }),
         };
+    }
+
+    /// This version was opened while the helper is putting in a newer one, or just did.
+    pub fn update_in_the_way(body: &[u8]) -> bool {
+        let v = match json::parse_bytes(body) {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
+        matches!(text("state"), "ready" | "install" | "done") && version_of(text("version")) > version_of(VERSION)
     }
 
     pub fn update_due(&self, now: i64) -> bool {
@@ -3415,10 +3428,11 @@ impl AppState {
                 row(Id::Info, Info, "Home layout", "Large hero with poster rows", String::from("Modern")),
                 row(Id::Info, Info, "Poster card size", "Width and height at 1080p", String::from("126 x 189 dp")),
             ],
-            3 => alloc::vec![
+            3 => {
+                let mut rows = alloc::vec![
                 row(Id::Sort, Choice, "Default stream sort", "Order of the source list", String::from(self.sort_order.label())),
                 row(Id::PreferDv, Toggle(self.settings_prefer_dv), "Prefer Dolby Vision", "List Dolby Vision sources first", none()),
-                row(Id::Hdr, Choice, "Picture output", if self.settings_hdr != self.hdr_started { "Close Nuvio and open it again to finish the change" } else if self.settings_hdr { "For a TV without HDR choose SDR only. HDR films are then converted" } else { "HDR films are converted. If the TV stays in HDR, set HDR on the PS5 to On When Supported" }, String::from(if self.settings_hdr { "HDR" } else { "SDR only" })),
+                row(Id::Hdr, Choice, "Picture output", if self.settings_hdr != self.hdr_started { "Restart Nuvio to finish the change" } else if self.settings_hdr { "For a TV without HDR choose SDR only. HDR films are then converted" } else { "HDR films are converted. If the TV stays in HDR, set HDR on the PS5 to On When Supported" }, String::from(if self.settings_hdr { "HDR" } else { "SDR only" })),
                 row(Id::HdrPeak, Choice, "TV brightness", "Fits bright scenes to what your TV can show, per scene with Dolby Vision. Auto leaves it to the TV", match HDR_PEAKS[self.hdr_peak % HDR_PEAKS.len()] {
                     0 => String::from("Auto"),
                     n => format!("{} nits", n),
@@ -3432,7 +3446,13 @@ impl AppState {
                 row(Id::AudioOutput, Choice, "Sound output", AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].1, String::from(AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].0)),
                 row(Id::AudioDelay, Slider, "Receiver delay", "Raise it when the sound comes later than the picture. Not used for stereo", format!("{} ms", self.audio_delay * AUDIO_DELAY_STEP_MS)),
                 row(Id::SubLang, Choice, "Preferred subtitle language", "Turns on matching subtitles when playback starts", lang(self.settings_sub_lang, "Off")),
-            ],
+                ];
+                if self.settings_hdr != self.hdr_started {
+                    let at = rows.iter().position(|r| r.id == Id::Hdr).map_or(0, |i| i + 1);
+                    rows.insert(at, row(Id::Restart, Action, "Restart Nuvio", "Nuvio closes and opens again by itself", none()));
+                }
+                rows
+            }
             4 => alloc::vec![
                 row(Id::Connections, Slider, "Parallel connections", "For web and TorBox links. Raise it if you see buffering on fast internet", format!("{}", self.net_conns)),
                 row(Id::BufferSize, Slider, "Playback buffer", "Video kept in memory. Bigger helps large 4K files", format!("{} MB", self.buffer_mb())),
@@ -3563,6 +3583,7 @@ impl AppState {
             SettingId::Share => self.set_share(!self.share),
             SettingId::PreferDv => self.settings_prefer_dv = !self.settings_prefer_dv,
             SettingId::Hdr => self.settings_hdr = !self.settings_hdr,
+            SettingId::Restart => return AppAction::Restart,
             SettingId::HdrPeak => self.hdr_peak = (self.hdr_peak + 1) % HDR_PEAKS.len(),
             SettingId::SourceRange => self.source_range = (self.source_range + 1) % SOURCE_RANGES.len(),
             SettingId::MenuSize => self.menu_size = (self.menu_size + 1) % MENU_SIZES.len(),

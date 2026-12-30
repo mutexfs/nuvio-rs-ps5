@@ -1538,13 +1538,12 @@ fn draw_sidebar(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
             let label = "nuvio";
             text_center(fb, w / 2, wy + dp(8.0), label, FS_TITLE_L, p.text_primary, WEIGHT_BOLD);
         }
-        // Local service status kept inside the expanded rail bounds (never clipped).
+        // Only said when something is wrong: without this helper nothing loads.
         let sy = lh().saturating_sub(pad + dp(14.0));
-        fill_circle(fb, pad + 10, sy + 10, 5, if state.streambuf_ok { p.success } else { p.error });
-        text(fb, pad + 24, sy, "Proxy :8787", FS_LABEL_S, p.text_tertiary, WEIGHT_MEDIUM);
-        let rx = w.saturating_sub(pad + 118);
-        fill_circle(fb, rx, sy + 10, 5, if state.usenet_health.ok { p.success } else { p.error });
-        text(fb, rx + 14, sy, "Usenet :8788", FS_LABEL_S, p.text_tertiary, WEIGHT_MEDIUM);
+        if !state.streambuf_ok {
+            fill_circle(fb, pad + 10, sy + 10, 5, p.error);
+            text(fb, pad + 24, sy, "Nuvio's helper is not running", FS_LABEL_S, p.text_tertiary, WEIGHT_MEDIUM);
+        }
     }
 
     // Menu Column: items of 52dp, centered vertically + 28dp offset.
@@ -3604,7 +3603,7 @@ fn draw_update_banner(fb: &mut [u32], state: &AppState, images: &ImageStore, p: 
     let news = format!("New: {}", state.update_news.join("  \u{b7}  "));
     let under_title = truncate_fit(
         match state.update_stage {
-            UpdateStage::Ready => "Close Nuvio to install it",
+            UpdateStage::Ready => "Ready. Restart to install it",
             _ if state.update_news.is_empty() => "Update available",
             _ => &news,
         },
@@ -3701,7 +3700,7 @@ fn draw_update_info(fb: &mut [u32], state: &AppState, p: &Palette) {
         }
         UpdateStage::Ready => {
             line(fb, "The update is ready.");
-            line(fb, "Close Nuvio to install it, wait 5 seconds, then open it again.");
+            line(fb, "Nuvio closes, installs it and opens again by itself.");
             line(fb, "Your login and settings stay.");
         }
         UpdateStage::Idle | UpdateStage::Working(_) => {
@@ -4940,7 +4939,7 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
         items.push((&[Cross], "Got it"));
     } else if state.update_info {
         match state.update_stage {
-            UpdateStage::Ready => items.push((&[Cross], "Close Nuvio")),
+            UpdateStage::Ready => items.push((&[Cross], "Restart and update")),
             UpdateStage::Failed(_) => items.push((&[Cross], "Try again")),
             _ => {}
         }

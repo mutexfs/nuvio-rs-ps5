@@ -280,10 +280,20 @@ pub fn set_app_hdr(on: bool) -> Option<bool> {
     Some(body.windows(10).any(|w| w == b"\"was\":true"))
 }
 
+/// Asks the stream helper to open this app again once it is closed, after the update when
+/// one is waiting. The connection stays open until then.
+pub fn relaunch() -> bool {
+    hold(&format!("POST /relaunch HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 0\r\n\r\n", STREAMBUF_PORT))
+}
+
 /// Asks the stream helper to get a newer version and install it once this app is closed.
 /// The connection stays open on purpose: the helper sees by it that the app still runs.
 pub fn start_update(version: &str, current: &str) -> bool {
-    let ask = format!("POST /update?version={}&current={} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 0\r\n\r\n", version, current, STREAMBUF_PORT);
+    hold(&format!("POST /update?version={}&current={} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 0\r\n\r\n", version, current, STREAMBUF_PORT))
+}
+
+/// A question whose connection stays open for as long as this app runs.
+fn hold(ask: &str) -> bool {
     unsafe {
         let fd = match dial(STREAMBUF_PORT) {
             Some(fd) => fd,
