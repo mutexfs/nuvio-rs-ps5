@@ -8,6 +8,9 @@
 //! 2. The best distances are the choices along the film. Changing from one to another costs
 //!    something, so it only happens where the film was really cut differently.
 //! 3. A result that chance could give is thrown away, and the subtitles stay as they were.
+//!
+//! Many files have an index without subtitles. Then live() compares what came by while the film plays,
+//! again and again, with the lines around that place.
 
 use alloc::vec::Vec;
 
@@ -248,6 +251,92 @@ fn compare(starts: &[i64], refs: &[i64]) -> Option<Fit> {
     if certain(sure, n, chance(2 * NEAR)) { Some(fit) } else { None }
 }
 
+/// Times seen while playing that are needed before something can be said.
+pub const LIVE_LINES: usize = 20;
+/// With this many it would have been found.
+pub const LIVE_SURE: usize = 45;
+const LIVE_MOST: usize = 60;
+const LIVE_AROUND: i64 = 900_000;
+
+fn spoken_starts(cues: &[SubtitleCue]) -> Vec<i64> {
+    let mut starts: Vec<i64> = cues.iter().filter(|c| spoken(&c.text)).map(|c| c.start_ms as i64).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    starts
+}
+
+/// The other way round: which lines are where these few times are.
+fn meet(starts: &[i64], shows: &[i64]) -> Option<Fit> {
+    let n = shows.len();
+    let mut best: Option<(usize, f64, i64)> = None;
+    for scale in SCALES {
+        let lines = at_scale(starts, scale);
+        let v = votes(shows, &lines);
+        let i = v.iter().enumerate().fold((0, 0), |b, (i, x)| if *x > b.1 { (i, *x) } else { b }).0;
+        let (mut shift, mut hits) = (distance(i), 0);
+        for _ in 0..3 {
+            let mut off: Vec<i64> = shows.iter().filter_map(|t| miss(&lines, t + shift)).collect();
+            off.sort_unstable();
+            hits = off.len();
+            shift += off.get(off.len() / 2).copied().unwrap_or(0);
+        }
+        // Another speed has to be clearly better than the film's own.
+        if best.map_or(true, |b| hits > if b.1 == 1.0 { b.0 + b.0 / 10 } else { b.0 }) {
+            best = Some((hits, scale, shift));
+        }
+    }
+    let (hits, scale, shift) = best?;
+    let lines = at_scale(starts, scale);
+    // How close together the lines are, there and in the whole film.
+    let chance = |from: i64, to: i64| {
+        let k = lines.partition_point(|t| *t <= to) - lines.partition_point(|t| *t < from);
+        (k as i64 * 2 * NEAR) as f64 / (to - from).max(1) as f64
+    };
+    let p = chance(lines[0], lines[lines.len() - 1]).max(chance(shows[0] + shift, shows[n - 1] + shift)).clamp(0.02, 0.95);
+    if hits * 20 >= n * 11 && certain(hits, n, p) {
+        Some(Fit { scale, pieces: alloc::vec![Piece { from: i64::MIN, offset: -shift }], hits, of: n })
+    } else {
+        None
+    }
+}
+
+/// Those near this place in the film, at most LIVE_MOST.
+fn around(mut times: Vec<i64>, pos: i64) -> Vec<i64> {
+    times.retain(|t| (t - pos).abs() <= LIVE_AROUND);
+    times.sort_unstable();
+    times.dedup_by(|b, a| *b - *a < 20);
+    times.sort_by_key(|t| (t - pos).abs());
+    times.truncate(LIVE_MOST);
+    times.sort_unstable();
+    times
+}
+
+/// With the times seen until now, `pos` is where the film is. NoReference: still too few.
+/// The second value is how many times there were.
+pub fn live(cues: &[SubtitleCue], tracks: Vec<Track>, pos: i64) -> (Outcome, usize) {
+    let starts = spoken_starts(cues);
+    let mut most = 0;
+    let mut best: Option<Fit> = None;
+    for t in tracks {
+        let shows = around(t.times, pos);
+        most = most.max(shows.len());
+        if shows.len() < LIVE_LINES || starts.len() < MIN_LINES {
+            continue;
+        }
+        if let Some(f) = meet(&starts, &shows) {
+            if best.as_ref().map_or(true, |b| f.hits * b.of > b.hits * f.of) {
+                best = Some(f);
+            }
+        }
+    }
+    let o = match best {
+        Some(f) => Outcome::Fit(f),
+        None if most < LIVE_LINES => Outcome::NoReference,
+        None => Outcome::NoFit,
+    };
+    (o, most)
+}
+
 pub fn run(cues: &[SubtitleCue], tracks: Vec<Track>) -> Outcome {
     let mut tracks: Vec<Track> = tracks
         .into_iter()
@@ -265,9 +354,7 @@ pub fn run(cues: &[SubtitleCue], tracks: Vec<Track>) -> Outcome {
         return Outcome::NoReference;
     }
     tracks.sort_by_key(|t| (!t.same_language, usize::MAX - t.times.len()));
-    let mut starts: Vec<i64> = cues.iter().filter(|c| spoken(&c.text)).map(|c| c.start_ms as i64).collect();
-    starts.sort_unstable();
-    starts.dedup();
+    let starts = spoken_starts(cues);
     if starts.len() < MIN_LINES {
         return Outcome::NoFit;
     }

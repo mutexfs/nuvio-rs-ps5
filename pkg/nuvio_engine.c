@@ -1284,8 +1284,40 @@ static void sub_close_tracks(void) {
     pthread_mutex_unlock(&g_sub_mtx);
 }
 
+/* When the subtitles inside the film came by, for files whose index does not say. Demux thread writes. */
+#define SUB_SEEN 16384
+static struct { int32_t stream; int64_t ms; } g_seen[SUB_SEEN];
+static int g_seen_n = 0;
+
+static void sub_seen(const AVPacket *pkt, int codec_id) {
+    int64_t ts = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : pkt->dts;
+    if (ts == AV_NOPTS_VALUE || pkt->stream_index < 0 || pkt->stream_index >= (int)g_fmt->nb_streams) return;
+    /* A Blu-ray picture without any objects only takes the last one away. */
+    if (codec_id == AV_CODEC_ID_HDMV_PGS_SUBTITLE && pkt->size > 13 && pkt->data[0] == 0x16 && pkt->data[13] == 0) return;
+    AVRational ms_tb = {1, 1000};
+    pthread_mutex_lock(&g_sub_mtx);
+    g_seen[g_seen_n % SUB_SEEN].stream = pkt->stream_index;
+    g_seen[g_seen_n % SUB_SEEN].ms = av_rescale_q(ts, g_fmt->streams[pkt->stream_index]->time_base, ms_tb);
+    if (++g_seen_n >= 4 * SUB_SEEN) g_seen_n -= 2 * SUB_SEEN; /* stays full */
+    pthread_mutex_unlock(&g_sub_mtx);
+}
+
+/* Up to `cap` times of this track, the latest first. Returns how many. */
+int nuvio_subtimes_seen(int stream, int64_t *ms, int cap) {
+    int k = 0;
+    pthread_mutex_lock(&g_sub_mtx);
+    int n = g_seen_n < SUB_SEEN ? g_seen_n : SUB_SEEN;
+    for (int i = 1; i <= n && k < cap; i++) {
+        int at = (g_seen_n - i) % SUB_SEEN;
+        if (g_seen[at].stream == stream) ms[k++] = g_seen[at].ms;
+    }
+    pthread_mutex_unlock(&g_sub_mtx);
+    return k;
+}
+
 static void sub_init_tracks(AVFormatContext *fmt) {
     sub_close_tracks();
+    g_seen_n = 0;
     if (!fmt) return;
     char lb[160];
     int lb_len = snprintf(lb, sizeof(lb), "[engine] subtitle tracks:");
@@ -1366,6 +1398,7 @@ static void sub_reset_for_seek(void) {
 static void sub_feed_packet(const AVPacket *pkt) {
     if (!pkt || !g_fmt) return;
     SubTrack *t = sub_find_track_by_stream(pkt->stream_index);
+    if (t) sub_seen(pkt, t->codec_id);
     if (!t || !t->decodable) return;
     AVStream *st = (pkt->stream_index >= 0 && pkt->stream_index < (int)g_fmt->nb_streams)
                    ? g_fmt->streams[pkt->stream_index] : NULL;

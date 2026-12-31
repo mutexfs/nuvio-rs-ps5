@@ -79,6 +79,8 @@ pub enum Got {
     Subs(Vec<OutsideSub>),
     Cues(Option<Vec<SubtitleCue>>),
     Sync(crate::autosync::Outcome),
+    /// The same while playing, and from how many times.
+    LiveSync(crate::autosync::Outcome, usize),
     Cast(Vec<Person>),
     Person(Option<Box<crate::people::Facts>>),
     Shows(Vec<crate::people::Show>),
@@ -186,7 +188,7 @@ pub fn cancel(slot: Slot) {
 
 pub fn take() -> Option<Done> {
     locked(|_, d| {
-        let i = d.iter().position(|x| !matches!(x.slot, Slot::Streams | Slot::Skips | Slot::Subs | Slot::SubFile))?;
+        let i = d.iter().position(|x| !matches!(x.slot, Slot::Streams | Slot::Skips | Slot::Subs | Slot::SubFile | Slot::SubSync))?;
         Some(d.remove(i))
     })
 }

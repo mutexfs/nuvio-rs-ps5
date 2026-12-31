@@ -98,6 +98,7 @@ extern "C" {
     fn nuvio_preview_want(ms: i64);
     fn nuvio_preview_stop();
     fn nuvio_subtimes_ask();
+    fn nuvio_subtimes_seen(stream: c_int, ms: *mut i64, cap: c_int) -> c_int;
     fn nuvio_subtimes(stream: c_int, ms: *mut i64, cap: c_int) -> c_int;
     fn nuvio_preview_take(ms: i64, have: c_int, px: *mut u32, w: *mut c_int, h: *mut c_int, exact: *mut c_int) -> c_int;
     fn nuvio_preview_ahead(on: c_int);
@@ -2522,6 +2523,11 @@ unsafe fn run_playback_loop(
     let mut sync_more = if outside_pick.is_none() { 5 } else { 0 };
     let mut sync_first: Option<i32> = None;
     let mut sync_last = false;
+    // The index says nothing about subtitles: compared with what comes by while playing.
+    let mut live = false;
+    let mut live_at = 0i64;
+    let mut live_cues: Vec<subtitles::SubtitleCue> = Vec::new();
+    let mut live_fit: Option<(f64, i64)> = None;
     let mut choose: Option<i32> = None;
     // Shown in place of a subtitle until this moment.
     let mut note: (&'static str, i64) = ("", 0);
@@ -2732,9 +2738,7 @@ unsafe fn run_playback_loop(
             let there = nuvio_subtimes(-1, core::ptr::null_mut(), 0);
             if there == -2 {
                 sync_since = 0;
-                tracks_panel.sync = Some(autosync::State::NoReference);
-                log_bytes(fd, b"[nuvio-rs] auto sync: this file has no index to compare with");
-                dirty = true;
+                bg::submit(Slot::SubSync, gen, sub_sel as usize, true, Box::new(|| Got::Sync(autosync::Outcome::NoReference)));
             } else if there >= 0 {
                 sync_since = 0;
                 let lang = outside.get((sub_sel - extras::OUTSIDE).max(0) as usize).map_or_else(String::new, |o| app::language_name(&o.lang));
@@ -2752,14 +2756,77 @@ unsafe fn run_playback_loop(
                 bg::submit(Slot::SubSync, gen, sub_sel as usize, true, Box::new(move || Got::Sync(autosync::run(&lines, inside))));
             } else if now - sync_since > 60_000 {
                 sync_since = 0;
-                tracks_panel.sync = Some(autosync::State::Failed);
                 log_bytes(fd, b"[nuvio-rs] auto sync: the index did not come");
-                dirty = true;
+                bg::submit(Slot::SubSync, gen, sub_sel as usize, true, Box::new(|| Got::Sync(autosync::Outcome::NoReference)));
             }
         }
-        if let Some(d) = bg::take_slot(Slot::SubSync).filter(|d| d.gen == gen && d.idx as i32 == sub_sel && tracks_panel.sync == Some(autosync::State::Working)) {
+        if live && tracks_panel.sync.is_some() && now >= live_at {
+            live_at = i64::MAX; // until the answer is here
+            let seen: Vec<autosync::Track> = tracks
+                .iter()
+                .filter(|t| t.kind == player_tracks::TRACK_KIND_SUBTITLE)
+                .map(|t| {
+                    let mut times = alloc::vec![0i64; 600];
+                    let n = nuvio_subtimes_seen(t.stream_index, times.as_mut_ptr(), times.len() as c_int);
+                    times.truncate(n.max(0) as usize);
+                    autosync::Track { same_language: false, times }
+                })
+                .filter(|t| t.times.len() >= autosync::LIVE_LINES)
+                .collect();
+            if seen.is_empty() {
+                live_at = now + 2000;
+            } else {
+                let (lines, at) = (live_cues.clone(), pos_ms);
+                bg::submit(Slot::SubSync, gen, sub_sel as usize, true, Box::new(move || {
+                    let (o, n) = autosync::live(&lines, seen, at);
+                    Got::LiveSync(o, n)
+                }));
+            }
+        }
+        if let Some(d) = bg::take_slot(Slot::SubSync).filter(|d| d.gen == gen && d.idx as i32 == sub_sel && (live || tracks_panel.sync == Some(autosync::State::Working))) {
             use autosync::{Outcome, State};
+            let before = tracks_panel.sync.unwrap_or(State::Working);
             let state = match d.got {
+                Got::Sync(Outcome::NoReference) if !live && tracks.iter().any(|t| t.kind == player_tracks::TRACK_KIND_SUBTITLE) => {
+                    log_bytes(fd, b"[nuvio-rs] auto sync: nothing in the index, compares while playing");
+                    live = true;
+                    live_at = now;
+                    live_fit = None;
+                    live_cues = cues.clone();
+                    State::Working
+                }
+                Got::LiveSync(Outcome::Fit(fit), _) => {
+                    live_at = now + 20_000;
+                    let offset = fit.pieces.first().map_or(0, |p| p.offset);
+                    let same = live_fit.map_or(false, |(s, o)| s == fit.scale && (o - offset).abs() <= 80);
+                    if same {
+                        before
+                    } else {
+                        live_fit = Some((fit.scale, offset));
+                        // How far off it is here: at another speed the whole film says little.
+                        let here = (pos_ms as f64 * (1.0 / fit.scale - 1.0)) as i64 - offset;
+                        log_bytes(fd, format!("[nuvio-rs] auto sync while playing: {} of {} fit, speed {}/100000, {} ms, off by {} ms", fit.hits, fit.of, (fit.scale * 100_000.0) as i64, offset, here).as_bytes());
+                        if !keep.sub_auto {
+                            keep.sub_auto = true;
+                            keep.sub_ms = 0;
+                            tracks_panel.sub_ms = 0;
+                            nuvio_player_set_subtitle_delay(0);
+                            save_at = now + 2000;
+                        }
+                        cues = live_cues.clone();
+                        if fit.scale == 1.0 && offset.abs() <= prefs.auto_sync.unwrap_or(0) {
+                            State::NotNeeded
+                        } else {
+                            fit.apply(&mut cues);
+                            State::Synced
+                        }
+                    }
+                }
+                Got::LiveSync(o, n) => {
+                    // Found once, or not enough seen yet: that stays.
+                    live_at = now + if before == State::Working { 3000 } else { 20_000 };
+                    if before == State::Working && o == Outcome::NoFit && n >= autosync::LIVE_SURE { State::NoFit } else { before }
+                }
                 Got::Sync(Outcome::Fit(fit)) => {
                     let most = fit.most(&cues);
                     log_bytes(fd, format!("[nuvio-rs] auto sync: {} of {} lines fit, speed {}/100000, {} parts, first {} ms, most {} ms", fit.hits, fit.of, (fit.scale * 100_000.0) as i64, fit.pieces.len(), fit.pieces.first().map_or(0, |p| p.offset), most).as_bytes());
@@ -2782,12 +2849,12 @@ unsafe fn run_playback_loop(
                 Got::Sync(Outcome::NoFit) => State::NoFit,
                 _ => State::Failed,
             };
-            if !matches!(state, State::Synced | State::NotNeeded) {
+            if state != before && !matches!(state, State::Synced | State::NotNeeded) {
                 log_bytes(fd, format!("[nuvio-rs] auto sync: {}", state.label()).as_bytes());
             }
             tracks_panel.sync = Some(state);
             dirty = true;
-            if state == State::NoFit && sync_more > 0 {
+            if state == State::NoFit && before != state && sync_more > 0 {
                 let first = *sync_first.get_or_insert(sub_sel);
                 sync_more -= 1;
                 let after = (sub_sel - extras::OUTSIDE + 1).max(0) as usize;
@@ -2805,6 +2872,7 @@ unsafe fn run_playback_loop(
         }
         if let Some(t) = choose.take() {
             sync_since = 0;
+            live = false;
             tracks_panel.sync = None;
             bg::cancel(Slot::SubSync);
             if let Some(o) = outside.get((t - extras::OUTSIDE) as usize).cloned() {
@@ -3002,6 +3070,7 @@ unsafe fn run_playback_loop(
                         if player_tracks::select_subtitle(t) == 0 {
                             sub_sel = t;
                             sync_since = 0;
+                            live = false;
                             sync_more = 0;
                             tracks_panel.sync = None;
                             keep.sub = Some(pick_of(t, &outside));

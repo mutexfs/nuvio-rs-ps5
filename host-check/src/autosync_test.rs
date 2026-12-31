@@ -1,6 +1,6 @@
 //! Auto sync with made-up films: other translations, other speeds, other cuts, and other films.
 
-use crate::autosync::{run, Fit, Outcome, Track};
+use crate::autosync::{live, run, Fit, Outcome, Track};
 use crate::subtitles::SubtitleCue;
 
 struct Dice(u64);
@@ -106,6 +106,53 @@ pub fn all() {
             }
         }
     }
+    // While playing: only what came by in the last minutes, at some place in the film.
+    let (mut early, mut tried) = (0, 0);
+    for seed in 1..=40u64 {
+        let f = film(seed, 1_100);
+        let mine = other(seed, &f, 120);
+        let good = cues(&mine, |t| t);
+        let alien = film(seed + 2_000, 1_300);
+        type Move = fn(i64) -> i64;
+        let moves: [(&str, Move); 5] = [("in time", |t| t), ("late", |t| t + 7_350), ("far", |t| t - 290_000), ("PAL", |t| (t as f64 * 24.0 / 25.025) as i64 - 2_000), ("two cuts", |t| if t > 2_000_000 { t + 41_000 } else { t + 2_500 })];
+        for (name, m) in moves {
+            let wrong = cues(&mine, m);
+            for at in [0usize, 500, 900] {
+                // These lines would come before the film.
+                if name == "far" && at == 0 {
+                    continue;
+                }
+                for n in [20usize, 45, 60] {
+                    let seen = |f: &[(i64, i64)]| Track { same_language: false, times: other(seed + 9, &f[at..at + n + 12], 100).iter().take(n).map(|l| l.0).collect() };
+                    let pos = f[at + n].0;
+                    runs += 1;
+                    tried += (n == 20) as usize;
+                    match live(&wrong, vec![seen(&f)], pos).0 {
+                        Outcome::Fit(fit) => {
+                            early += (n == 20) as usize;
+                            let mut w = wrong.clone();
+                            fit.apply(&mut w);
+                            // The start of the film may be gone, so compare from the end.
+                            let near = |t: u64| (t as i64 - pos).abs() < 100_000;
+                            let (mut ok, mut of) = (0, 0);
+                            for (a, b) in w.iter().rev().zip(good.iter().rev()).filter(|(_, b)| near(b.start_ms)) {
+                                of += 1;
+                                ok += ((a.start_ms as i64 - b.start_ms as i64).abs() <= 300) as usize;
+                            }
+                            // Around a cut either side may win.
+                            // With so few it is only roughly right at another speed; more follow.
+                            assert!(ok * 10 >= of * if n == 20 { 7 } else { 9 } || (name == "two cuts" && (pos - 2_000_000).abs() < 300_000), "{} {} {} {}: {}/{} {:?}", seed, name, at, n, ok, of, fit);
+                        }
+                        o => assert!(n == 20 || (name == "two cuts" && (pos - 2_000_000).abs() < 400_000), "{} {} {} {}: {:?}", seed, name, at, n, o),
+                    }
+                    let o = live(&wrong, vec![seen(&alien)], alien[at + n].0).0;
+                    assert_eq!(o, Outcome::NoFit, "{} {} {} {}", seed, name, at, n);
+                }
+            }
+        }
+    }
+    assert_eq!(live(&cues(&film(1, 900), |t| t), vec![texts(&film(1, 900)[..12])], 60_000).0, Outcome::NoReference);
+    println!("while playing: {} of {} found with the first 20 times", early, tried);
     // Another film never fits, however long or short the subtitles are.
     for seed in 1..=60u64 {
         for lines in [25, 60, 300, 1_100] {
