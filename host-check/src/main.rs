@@ -1874,6 +1874,17 @@ fn run_tests() {
     let metas = addons::parse_catalog_response(br#"{"metas":[{"id":"tt0816692","type":"movie","name":"Interstellar","poster":"https://images.metahub.space/poster/small/tt0816692/img","releaseInfo":"2014","imdbRating":"8.7"}]}"#);
     assert_eq!(metas.len(), 1);
     assert_eq!(metas[0].poster.as_deref(), Some("https://images.metahub.space/poster/small/tt0816692/img.jpg"));
+    {
+        let d = addons::parse_meta_response(br#"{"meta":{"id":"tt1","type":"movie","name":"A","runtime":"2h35min","cast":[],"app_extras":{"cast":[{"name":"Ann One","character":"X","photo":null},{"name":" "},{"name":"Bo Two"}],"directors":[{"name":"Di Three"}],"certification":"PG-13"}}}"#).unwrap();
+        assert_eq!((d.cast.join("|"), d.director.join("|"), d.age_rating.as_deref()), (String::from("Ann One|Bo Two"), String::from("Di Three"), Some("PG-13")));
+        let d = addons::parse_meta_response(br#"{"meta":{"id":"tt1","type":"movie","name":"A","cast":["Own"],"ageRating":"R","app_extras":{"cast":[{"name":"Other"}],"certification":"PG"}}}"#).unwrap();
+        assert_eq!((d.cast.join("|"), d.age_rating.as_deref()), (String::from("Own"), Some("R")));
+        for (from, to) in [("2h35min", "2h 35m"), ("2h 35min", "2h 35m"), ("2 h 5 min", "2h 5m"), ("155 min", "2h 35m"), ("120min", "2h"), ("45 min", "45m"), ("1h 5m", "1h 5m"), ("2h", "2h"), ("", "")] {
+            let mut m = models::MetaItem::empty();
+            m.runtime = String::from(from);
+            assert_eq!(m.runtime_display(), to, "{}", from);
+        }
+    }
     let detail = addons::parse_meta_response(br#"{"meta":{"id":"tt0903747","type":"series","name":"Breaking Bad","imdb_id":"tt0903747","genres":["Crime"],"videos":[{"id":"tt0903747:1:1","name":"Pilot","season":1,"episode":1}]}}"#).unwrap();
     assert_eq!(detail.videos.len(), 1);
     let items = addons::parse_stream_response(br#"{"streams":[{"name":"A","title":"Movie 2160p HDR 20 GB","url":"https://cdn/a.mkv"},{"name":"B","title":"Movie 1080p 5 GB","url":"https://cdn/b.mkv"}]}"#);

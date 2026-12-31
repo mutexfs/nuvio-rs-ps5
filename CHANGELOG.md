@@ -23,6 +23,8 @@
   close; subtitles and network are now there. Add-ons moved from the menu on the left to Settings, Content & Discovery.
 - Sources: L1 and R1 switch the tabs, Triangle opens a list of orders, and the one in use stands above the sources.
 - TrueHD: after a jump the sound no longer falls back to stereo. Info says how the sound is sent.
+- Cast, director and age rating show for add-ons that keep them in Nuvio's own fields, and a length like "2h35min" is no
+  longer shown as "2m".
 - Add-ons: the box at the top installs one. Before, it was only a picture and the real one was below the list.
 - Sharper menus on a 4K TV. The menus are drawn at 1080p and were simply stretched; now edges and letters stay sharp.
   Settings, Advanced, "Sharper menus" turns it off.

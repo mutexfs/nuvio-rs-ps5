@@ -525,6 +525,18 @@ fn parse_meta_detail(v: &Value) -> Option<MetaDetail> {
     if !matches!(v, Value::Object(_)) {
         return None;
     }
+    // MetaMapper.kt: some add-ons name the people, and the age, only in here.
+    let extras = v.get("app_extras");
+    let people = |plain: &str, more: &str| -> Vec<String> {
+        let names = v.get(plain).map(str_list).unwrap_or_default();
+        if !names.is_empty() {
+            return names;
+        }
+        extras.and_then(|e| e.get(more)).and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|p| str_field(p, "name")).filter(|n| !n.trim().is_empty()).collect())
+            .unwrap_or_default()
+    };
+    let age = |k: &str| extras.and_then(|e| str_field(e, k)).filter(|a| !a.trim().is_empty());
     Some(MetaDetail {
         id: str_field(v, "id").unwrap_or_default(),
         type_name: str_field(v, "type").unwrap_or_default(),
@@ -540,12 +552,12 @@ fn parse_meta_detail(v: &Value) -> Option<MetaDetail> {
         videos: v.get("videos").and_then(Value::as_array)
             .map(|a| a.iter().filter_map(parse_meta_video).collect())
             .unwrap_or_default(),
-        cast: v.get("cast").map(str_list).unwrap_or_default(),
-        director: v.get("director").map(str_list).unwrap_or_default(),
-        writer: v.get("writer").map(str_list).unwrap_or_default(),
+        cast: people("cast", "cast"),
+        director: people("director", "directors"),
+        writer: people("writer", "writers"),
         country: str_field(v, "country"),
         language: str_field(v, "language"),
-        age_rating: str_field(v, "ageRating"),
+        age_rating: str_field(v, "ageRating").or_else(|| age("certificationLocal")).or_else(|| age("certification")),
         status: str_field(v, "status"),
         runtime: str_field(v, "runtime"),
         trailer_source: v.get("trailers").and_then(Value::as_array)

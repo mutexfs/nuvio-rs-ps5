@@ -227,7 +227,7 @@ impl MetaItem {
         out
     }
 
-    /// Nuvio `formatRuntime`: "169 min" -> "2h 49m"; leaves already formatted values intact.
+    /// Nuvio `formatRuntime`: "169 min" and "2h49min" -> "2h 49m"; leaves already formatted values intact.
     pub fn runtime_display(&self) -> String {
         let s = self.runtime.trim();
         if s.is_empty() {
@@ -235,8 +235,10 @@ impl MetaItem {
         }
         let lower = s.to_ascii_lowercase();
         if lower.ends_with("min") {
-            let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if let Ok(total) = digits.parse::<u32>() {
+            let (hours, rest) = lower.split_once('h').unwrap_or(("0", lower.as_str()));
+            let digits: String = rest.trim().chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let (Ok(hours), Ok(minutes)) = (hours.trim().parse::<u16>(), digits.parse::<u16>()) {
+                let total = hours as u32 * 60 + minutes as u32;
                 let h = total / 60;
                 let m = total % 60;
                 return if h > 0 && m > 0 {
