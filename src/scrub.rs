@@ -82,6 +82,8 @@ pub struct Row {
     /// Tiles per second wanted while held.
     push: f32,
     end: i64,
+    /// Tiles the bar is still behind after a long step.
+    lag: f32,
     show: f32,
     cells: Vec<Cell>,
     size: (f32, f32),
@@ -119,7 +121,7 @@ pub fn pace(held: i64, long: bool) -> f32 {
 impl Row {
     pub fn new() -> Self {
         Row {
-            on: false, at: 0.0, speed: 0.0, goal: None, push: 0.0, end: 0, show: 0.0,
+            on: false, at: 0.0, speed: 0.0, goal: None, push: 0.0, end: 0, lag: 0.0, show: 0.0,
             cells: Vec::new(), size: (WIDE, TALL), digits: [0.0; 11], quads: Vec::new(), back: 0, frames: 0,
         }
     }
@@ -189,7 +191,28 @@ impl Row {
             (true, true) => -floor(-(from + by) + 0.001),
             (true, false) => floor(from - by + 0.001),
         };
-        self.goal = Some(to.clamp(0.0, self.last()));
+        let to = to.clamp(0.0, self.last());
+        self.goal = Some(to);
+        self.skip(near((to - from).abs()) - 1, dir);
+    }
+
+    /// Leaves out all but the last tile of a long step: every picture turns into the one that takes
+    /// its place, and the row only moves as far as for a short step.
+    fn skip(&mut self, tiles: i64, dir: i32) {
+        if tiles <= 0 {
+            return;
+        }
+        let by = tiles * dir.signum() as i64;
+        self.at += by as f32;
+        self.lag -= by as f32;
+        for c in self.cells.iter_mut() {
+            c.ms += by * TILE;
+            if c.now > 0 {
+                c.before = c.now;
+                c.now = 0;
+            }
+            c.mix = 0.0;
+        }
     }
 
     /// Held: tiles a second from pace().
@@ -216,6 +239,7 @@ impl Row {
         let dt = n.clamp(1, 8) as f32 / 120.0;
         self.frames += 1;
         self.show += ((self.on as i32 as f32) - self.show) * ease(dt / 0.07);
+        self.lag -= self.lag * ease(dt / 0.08);
         if !self.on {
             return;
         }
@@ -243,7 +267,10 @@ impl Row {
             self.speed = 0.0;
         }
         for c in self.cells.iter_mut() {
-            c.mix = (c.mix + dt / FADE).min(1.0);
+            // The old picture stays until the new one is there.
+            if c.now > 0 || c.before == 0 {
+                c.mix = (c.mix + dt / FADE).min(1.0);
+            }
             c.seen = false;
         }
     }
@@ -275,7 +302,9 @@ impl Row {
         let c = &mut self.cells[i];
         c.seen = true;
         if id > 0 && id != c.now {
-            c.before = c.now;
+            if c.now > 0 {
+                c.before = c.now;
+            }
             c.now = id;
             c.mix = 0.0;
         }
@@ -286,7 +315,7 @@ impl Row {
         if c.now > 0 && !from.there(c.now) {
             c.now = 0;
         }
-        if c.before > 0 && (c.mix >= 1.0 || !from.there(c.before)) {
+        if c.before > 0 && (c.mix >= 1.0 || found.id == 0 || !from.there(c.before)) {
             c.before = 0;
         }
         i
@@ -297,7 +326,7 @@ impl Row {
         self.quads.clear();
         let show = self.show.clamp(0.0, 1.0);
         let z = p.zoom;
-        self.quads.push(boxed([0.0, 0.0, 1920.0, 1080.0], 0.0, [0.0, 0.0, 0.0, 0.5 * show]));
+        self.quads.push(Quad { top: [0.0; 4], ..boxed([0.0, 400.0, 1920.0, 680.0], 0.0, [0.0, 0.0, 0.0, 0.8 * show]) });
         self.back = self.quads.len();
         let (w, h) = self.size;
         let mid = p.width / 2.0;
@@ -354,7 +383,7 @@ impl Row {
     /// The filled part of the bar, its knob and the time under the middle picture.
     fn bar(&mut self, p: &Place) {
         let z = p.zoom;
-        let part = if self.end > 0 { (self.at * TILE as f32 / self.end as f32).clamp(0.0, 1.0) } else { 0.0 };
+        let part = if self.end > 0 { ((self.at + self.lag) * TILE as f32 / self.end as f32).clamp(0.0, 1.0) } else { 0.0 };
         let fill = (p.right - p.left) * part;
         if fill > 8.0 {
             self.quads.push(boxed([p.left * z, p.bar * z, fill * z, 8.0 * z], 4.0 * z, [1.0; 4]));

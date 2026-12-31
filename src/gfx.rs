@@ -6024,10 +6024,13 @@ pub struct Preview<'a> {
 /// Width of the picture over the bar.
 const PREVIEW_W: usize = 480;
 
+/// The bar under the row, from the lower edge.
+const ROW_BAR: usize = 112;
+
 /// Where the row of scrub.rs goes; it is drawn over these controls.
 pub fn row_place() -> crate::scrub::Place {
     let (w, h) = (lw() as f32, lh() as f32);
-    crate::scrub::Place { left: 84.0, right: w - 84.0, bar: h - 184.0, floor: h - 286.0 - 88.0, time: h - 286.0 - 74.0, width: w, height: h, zoom: zoom() as f32 / 100.0 }
+    crate::scrub::Place { left: 84.0, right: w - 84.0, bar: h - ROW_BAR as f32, floor: h - 204.0, time: h - 188.0, width: w, height: h, zoom: zoom() as f32 / 100.0 }
 }
 
 /// The digits and the colon for the time in the row, larger than shown: white, with their shape in
@@ -6208,7 +6211,9 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
         return;
     }
     let osd_h = osd.osd_visible;
-    if osd_h {
+    if osd.row {
+        row_controls(fb, osd);
+    } else if osd_h {
         // Top + bottom scrims
         let bottom = lh();
         ov_fade_v(fb, 0, 0, lw(), 180, 0x000000, 150, 0);
@@ -6263,15 +6268,13 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
         let mut frac = osd.progress;
         if frac < 0.0 { frac = 0.0; } else if frac > 1.0 { frac = 1.0; }
         let fill_w = (((right - left) as f32) * frac) as usize;
-        if fill_w > 8 && !osd.row {
+        if fill_w > 8 {
             ov_rounded(fb, left, bar_y, fill_w, 8, 4, 0xFFFF_FFFF);
         }
         let knob_x = left + fill_w;
         let kx = knob_x.saturating_sub(11).clamp(0, lw() - 22);
-        if !osd.row {
-            ov_rounded(fb, kx, bar_y - 7, 22, 22, 11, 0xFFFF_FFFF);
-        }
-        if osd.scrubbing && !osd.row {
+        ov_rounded(fb, kx, bar_y - 7, 22, 22, 11, 0xFFFF_FFFF);
+        if osd.scrubbing {
             // Target time in a bubble, above the title so that it never covers it.
             let tw = text_width_px(osd.position_text, 30.0, WEIGHT_SEMIBOLD);
             let bw = tw + 44;
@@ -6283,9 +6286,7 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
             draw_text_weight(fb, bx + 22, head - 64, osd.position_text, 30.0, 0xFF10_1012, WEIGHT_SEMIBOLD);
         }
         // Times
-        if !osd.row {
-            draw_text_shadow_weight(fb, left, bar_y + 20, osd.position_text, 28.0, C_WHITE, WEIGHT_MEDIUM, 1);
-        }
+        draw_text_shadow_weight(fb, left, bar_y + 20, osd.position_text, 28.0, C_WHITE, WEIGHT_MEDIUM, 1);
         let dur_w = text_width_px(osd.duration_text, 28.0, WEIGHT_MEDIUM);
         draw_text_shadow_weight(fb, right.saturating_sub(dur_w), bar_y + 20, osd.duration_text, 28.0, C_NEUTRAL_200, WEIGHT_MEDIUM, 1);
         // Track info. The technical line is in the log.
@@ -6312,6 +6313,25 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
     if !osd.subtitle_text.is_empty() && !osd.list_open {
         render_subtitle(fb, osd.subtitle_text, osd.sub_style, if osd_h { zp(OSD_H) } else { SUB_BOTTOM });
     }
+}
+
+/// Under the row of pictures: only what is needed to find a place. The row draws the time, the
+/// filled part of the bar and the knob.
+fn row_controls(fb: &mut [u32], osd: &PlayerOsd) {
+    let (left, right, bottom) = (84usize, lw() - 84, lh());
+    ov_fade_v(fb, 0, bottom - 300, lw(), 300, 0x000000, 0, 210);
+    let mid = lw() / 2;
+    let title = fit_text(osd.title, 32.0, WEIGHT_SEMIBOLD, mid - left - 140);
+    draw_text_shadow_weight(fb, left, cap_top(bottom - 160, 32.0), &title, 32.0, C_WHITE, WEIGHT_SEMIBOLD, 2);
+    let dur_w = text_width_px(osd.duration_text, 28.0, WEIGHT_MEDIUM);
+    draw_text_shadow_weight(fb, right.saturating_sub(dur_w), cap_top(bottom - 160, 28.0), osd.duration_text, 28.0, C_NEUTRAL_200, WEIGHT_MEDIUM, 1);
+    ov_rounded(fb, left, bottom - ROW_BAR, right - left, 8, 4, 0x55FF_FFFF);
+    draw_prompts(fb, left, bottom - 44, &[
+        (&[Pad::Cross], "Go here"),
+        (&[Pad::DpadH], "10 s"),
+        (&[Pad::L1, Pad::R1], "60 s"),
+        (&[Pad::Circle], "Cancel"),
+    ]);
 }
 
 /// PlayerClockOverlay: the time, and when the video ends, top right with the controls.

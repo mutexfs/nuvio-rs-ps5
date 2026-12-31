@@ -2704,7 +2704,7 @@ unsafe fn run_playback_loop(
                 pressed &= !ps5_io::BTN_CIRCLE;
             }
         }
-        let skip_now = part.is_some() && !card_on && !track_menu && chapter_menu.is_none() && (skip_left > 0 || osd_was_on);
+        let skip_now = part.is_some() && !row.on() && !card_on && !track_menu && chapter_menu.is_none() && (skip_left > 0 || osd_was_on);
         if skip_now != skip_shown || (skip_now && !osd_was_on && now - skip_drawn > 200) {
             skip_shown = skip_now;
             skip_drawn = now;
@@ -3133,7 +3133,7 @@ unsafe fn run_playback_loop(
                     let left = if osd_on { None } else { Some(skip_left as f32 / SKIP_SHOW_MS as f32) };
                     gfx::render_skip_button(osd_fb, extras::label(&s, &skips), left, !osd_on, &prefs.palette);
                 }
-                if osd_on && chapter_menu.is_none() {
+                if osd_on && chapter_menu.is_none() && !row.on() {
                     show_clock(osd_fb, wall, dur_ms, shown_pos);
                 }
                 if let Some(n) = prefs.next.as_ref().filter(|_| card_on) {

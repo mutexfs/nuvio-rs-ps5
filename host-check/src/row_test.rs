@@ -138,6 +138,14 @@ pub fn motion() {
         for _ in 0..120 {
             frame(&mut row, &mut film);
         }
+        // Another one: the row moves one place at most, and no tile that was filled is ever empty.
+        row.tap(-1, 6);
+        row.tap(1, 6);
+        assert!((row.middle() - row.target()).abs() <= 2 * TILE, "{} for {}", row.middle(), row.target());
+        for _ in 0..120 {
+            frame(&mut row, &mut film);
+            assert!(places(&row).len() >= 3, "empty");
+        }
         // The neighbours are ten seconds away, as always.
         let at = places(&row);
         assert_eq!(row.middle(), to + 60_000);
@@ -209,6 +217,12 @@ pub fn pictures(name: &str, mut under: impl FnMut(&mut [u32], &[Quad])) {
         }
     }
     show(&mut row, "resting");
+    row.tap(1, 6);
+    for _ in 0..8 {
+        row.tick(2);
+        row.draw(&place, &mut film);
+    }
+    show(&mut row, "minute");
     // Only one picture per minute is known: the others stand in, darker.
     let mut film = Film::new(60_000, 4_100_000);
     row.start(4_040_000, END);

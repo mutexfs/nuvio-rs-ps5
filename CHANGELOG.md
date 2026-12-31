@@ -3,7 +3,7 @@
 ## 0.15.0
 
 - Scrubbing previews: Left or Right in a film opens a row of pictures, ten seconds apart. L1 and R1 go a minute, holding
-  glides faster and faster, Cross goes there, Circle cancels. Until the right picture is there, the nearest one stands in, a little darker. Film
+  glides faster and faster, Cross goes there, Circle cancels. Only the title and the bar are under it. Until the right picture is there, the nearest one stands in, a little darker. Film
   and previews together never use more connections than you have set. Not for .ts and .m2ts files.
 - "Load previews ahead" in Settings, Playback, Player Interface: collects the pictures while the film plays, so that they
   are there at once. Off unless you turn it on, because it downloads 100 MB to 1 GB more per film.
