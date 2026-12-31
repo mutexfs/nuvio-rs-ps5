@@ -1234,7 +1234,7 @@ fn test_live_sources() {
     st.source_result(1, Some(vec![mk("http://a/1", "One", 100), mk("http://a/2", "Two", 50)]));
     let first = st.filtered_stream_indices()[0];
     assert!(st.streams[first].title == "Two" && st.is_last_used(&st.streams[first]) && st.stream_idx == 0);
-    st.toggle_sort();
+    st.sort_by(st.sort_order.toggle());
     assert_eq!(st.streams[st.filtered_stream_indices()[0]].title, "Two");
     // The next episode of the same release counts as alike, not as the same.
     let mut e1 = mk("", "Show.S01E01.1080p.WEB-GRP", 700);
@@ -1605,9 +1605,20 @@ fn run_tests() {
     st.handle_key(NavKey::PrevPage);
     assert_eq!(st.stream_filter_idx, 0);
     st.handle_key(NavKey::SearchShortcut);
-    assert_eq!(st.sort_order, SortOrder::SizeAsc);
+    assert_eq!((st.sort_menu, st.sort_order), (Some(0), SortOrder::SizeDesc));
+    st.handle_key(NavKey::Down);
+    st.handle_key(NavKey::Select);
+    assert_eq!((st.sort_menu, st.sort_order), (None, SortOrder::SizeAsc));
+    // It opens on the one in use, and closing it changes nothing.
     st.handle_key(NavKey::SearchShortcut);
+    assert_eq!(st.sort_menu, Some(1));
+    st.handle_key(NavKey::Down);
+    st.handle_key(NavKey::Back);
+    assert_eq!((st.screen, st.sort_menu, st.sort_order), (Screen::Streams, None, SortOrder::SizeAsc));
     st.handle_key(NavKey::SearchShortcut);
+    st.handle_key(NavKey::Up);
+    st.handle_key(NavKey::Up);
+    st.handle_key(NavKey::Select);
     assert_eq!(st.sort_order, SortOrder::SizeDesc);
     st.handle_key(NavKey::Back);
     assert_eq!(st.screen, Screen::Detail);
@@ -2334,6 +2345,10 @@ fn render_previews() {
     gfx::render_app(&mut fb, &state, &mut images);
     save_png("/work/previews/detail_streams.png", &fb);
     println!("rendered /work/previews/detail_streams.png");
+    state.sort_menu = Some(1);
+    gfx::render_app(&mut fb, &state, &mut images);
+    save_png("/work/previews/sources_sort.png", &fb);
+    state.sort_menu = None;
     own_text_previews(&mut fb, &mut state, &mut images);
     let title = core::mem::replace(&mut state.streams[0].title, String::from("The.Lord.of.the.Rings.The.Fellowship.of.the.Ring.2001.EXTENDED.2160p.UHD.BluRay.REMUX.DV.HDR10.HEVC.TrueHD.7.1.Atmos-GROUPNAME.mkv"));
     gfx::render_app(&mut fb, &state, &mut images);

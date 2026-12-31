@@ -825,6 +825,8 @@ pub struct AppState {
     pub streams: Vec<StreamEntry>,
     pub stream_idx: usize,
     pub sort_order: SortOrder,
+    /// The list of orders over the sources is open, with the focus on this one.
+    pub sort_menu: Option<usize>,
     pub stream_filter_idx: usize,
     /// One tab per add-on, there from the start of the search.
     pub source_chips: Vec<SourceChip>,
@@ -1040,6 +1042,7 @@ impl AppState {
             streams: Vec::new(),
             stream_idx: 0,
             sort_order: SortOrder::SizeDesc,
+            sort_menu: None,
             stream_filter_idx: 0,
             source_chips: Vec::new(),
             stream_dup: Vec::new(),
@@ -1485,8 +1488,11 @@ impl AppState {
         }
     }
 
-    pub fn toggle_sort(&mut self) {
-        self.sort_order = self.sort_order.toggle();
+    pub fn sort_by(&mut self, order: SortOrder) {
+        if order == self.sort_order {
+            return;
+        }
+        self.sort_order = order;
         self.sort_sources();
         self.stream_idx = 0;
         self.status_line = format!("Sort: {}", self.sort_order.label());
@@ -2464,7 +2470,7 @@ impl AppState {
             self.people.len(), self.person().map_or(0, |p| p.idx * 100 + p.tab * 10 + p.focus as usize * 2 + p.open as usize),
             self.detail_cast_idx, self.detail_tab, self.detail_more_idx, self.detail_scroll, self.trailer_open as usize,
             self.library_type, self.library_sort, self.library_idx, opt(self.library_filter),
-            self.stream_idx, self.sort_order as usize, self.stream_filter_idx,
+            self.stream_idx, self.sort_order as usize, opt(self.sort_menu), self.stream_filter_idx,
             self.addons_focus, self.addon_input_mode as usize, self.addon_kb_idx, self.addon_shift as usize, self.addon_url_input.len(),
             self.usenet_focus, self.usenet_cfg.tls as usize, self.usenet_cfg.conns as usize, self.settings_category as usize, self.settings_focus, self.settings_open as usize, self.settings_dirty as usize,
             self.audio_delay, self.net_conns as usize, self.buffer_idx, self.start_buffer_idx,
@@ -3257,6 +3263,19 @@ impl AppState {
     }
 
     fn handle_streams(&mut self, key: NavKey) -> AppAction {
+        if let Some(at) = self.sort_menu {
+            match key {
+                NavKey::Up => self.sort_menu = Some(at.saturating_sub(1)),
+                NavKey::Down => self.sort_menu = Some((at + 1).min(SortOrder::ALL.len() - 1)),
+                NavKey::Select => {
+                    self.sort_menu = None;
+                    self.sort_by(SortOrder::ALL[at.min(SortOrder::ALL.len() - 1)]);
+                }
+                NavKey::Back | NavKey::SearchShortcut => self.sort_menu = None,
+                _ => {}
+            }
+            return AppAction::None;
+        }
         if key == NavKey::Back {
             self.start_over = false;
             self.auto_source = false;
@@ -3272,7 +3291,9 @@ impl AppState {
             return AppAction::None;
         }
         if key == NavKey::SearchShortcut {
-            self.toggle_sort();
+            if !self.streams.is_empty() {
+                self.sort_menu = SortOrder::ALL.iter().position(|&o| o == self.sort_order);
+            }
             return AppAction::None;
         }
         if key == NavKey::TracksShortcut {
@@ -3811,7 +3832,7 @@ impl AppState {
             SettingId::SubShadow => {
                 self.sub_style.shadow_offset_px = if self.sub_style.shadow_offset_px == 0 { 2 } else { 0 };
             }
-            SettingId::Sort => self.toggle_sort(),
+            SettingId::Sort => self.sort_by(self.sort_order.toggle()),
             SettingId::AutoplayNext => self.settings_autoplay = !self.settings_autoplay,
             SettingId::PreviewsAhead => self.previews_ahead = !self.previews_ahead,
             SettingId::SkipIntro => self.settings_skip = !self.settings_skip,

@@ -3186,6 +3186,7 @@ fn draw_streams(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
     let focus_idx = state.stream_idx.min(filtered.len().saturating_sub(1));
     if state.source_text {
         draw_own_cards(fb, state, images, &filtered, ix, y, iw, avail, card_y + card_h, p);
+        draw_sort_menu(fb, state, card_x + card_w - inner_pad, card_y, p);
         return;
     }
     let stream_card_h = STREAM_CARD_H;
@@ -3211,6 +3212,33 @@ fn draw_streams(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
             break;
         }
         draw_stream_card(fb, images, state, ix, sy, iw, stream_card_h, stream, None, focus_idx == fi, p);
+    }
+    draw_sort_menu(fb, state, card_x + card_w - inner_pad, card_y, p);
+}
+
+/// The orders to choose from, under "Sorted by", like the dropdowns of Discover.
+fn draw_sort_menu(fb: &mut [u32], state: &AppState, right: usize, y: usize, p: &Palette) {
+    let Some(at) = state.sort_menu else { return };
+    let all = crate::streams::SortOrder::ALL;
+    let item_h = LH_BODY_L + dp(12.0);
+    let w = all.iter().map(|o| text_width_px(o.label(), FS_BODY_L, WEIGHT_REGULAR)).max().unwrap_or(0) + dp(72.0);
+    let (x, h) = (right.saturating_sub(w), all.len() * item_h + dp(12.0));
+    fill_rounded(fb, x, y, w, h, dp(14.0), p.background_card);
+    stroke_rounded(fb, x, y, w, h, dp(14.0), 2, alpha(p.divider, 0xCC));
+    for (i, order) in all.iter().enumerate() {
+        let (ox, oy, ow) = (x + dp(6.0), y + dp(6.0) + i * item_h, w - dp(12.0));
+        if i == at {
+            fill_rounded(fb, ox, oy, ow, item_h, dp(10.0), p.focus_background);
+            stroke_rounded(fb, ox, oy, ow, item_h, dp(10.0), dp(2.0), p.focus_ring);
+        }
+        let now = *order == state.sort_order;
+        text(fb, ox + dp(14.0), oy + (item_h - LH_BODY_L) / 2, order.label(), FS_BODY_L, if now { p.text_primary } else { p.text_secondary }, WEIGHT_REGULAR);
+        if now {
+            // A tick at the one in use.
+            let (tx, ty) = ((ox + ow - dp(24.0)) as i32, (oy + item_h / 2) as i32);
+            line_thick(fb, tx - 9, ty, tx - 2, ty + 7, 3, p.text_primary);
+            line_thick(fb, tx - 2, ty + 7, tx + 11, ty - 8, 3, p.text_primary);
+        }
     }
 }
 
@@ -5818,6 +5846,10 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
                     items.push((&[L1, R1], "Movies / Series"));
                 }
                 items.push((&[Circle], "Back"));
+            }
+            Screen::Streams if state.sort_menu.is_some() => {
+                items.push((&[Cross], "Choose"));
+                items.push((&[Circle], "Close"));
             }
             Screen::Streams => {
                 if !state.streams.is_empty() {

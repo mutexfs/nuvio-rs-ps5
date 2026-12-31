@@ -13,6 +13,8 @@ pub enum SortOrder {
 }
 
 impl SortOrder {
+    pub const ALL: [SortOrder; 3] = [Self::SizeDesc, Self::SizeAsc, Self::QualityHdr];
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::SizeDesc => "Largest first",
