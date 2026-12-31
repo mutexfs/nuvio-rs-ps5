@@ -153,16 +153,20 @@ struct CacheEntry {
 struct Failed {
     url: String,
     tries: u32,
-    /// When to download it again, None = never (it came but cannot be read).
+    /// When to download it again, None = never (not there, or it cannot be read).
     retry_at: Option<i64>,
     /// Drawn since it failed; others are not worth a retry.
     wanted: Cell<bool>,
 }
 
-/// Wait before the first retry. It doubles every time, up to 32 times this.
+/// Wait before the first retry: a busy server is often fine a moment later.
+const FIRST_RETRY_MS: i64 = 4_000;
+/// The wait after that. It doubles every time, up to 32 times this.
 const RETRY_MS: i64 = 30_000;
 /// The C side adds this to errors of the decoder.
 const DECODE_ERROR: c_int = -100;
+/// The C side's word for "the site does not have it".
+const MISSING: c_int = -14;
 
 /// First byte of a key that asks for the small (card) version of a URL.
 const CARD_MARK: char = '\u{1}';
@@ -305,6 +309,11 @@ impl ImageStore {
         s
     }
 
+    /// Goes up when a picture did not come: its backup can be asked for.
+    pub fn failures(&self) -> usize {
+        self.decode_fail as usize
+    }
+
     pub fn has_failed(&self, url: &str) -> bool {
         let f = self.failed.iter().find(|f| f.url == url);
         if let Some(f) = f {
@@ -389,7 +398,7 @@ impl ImageStore {
         if self.failed.len() >= 600 {
             self.failed.remove(0);
         }
-        let retry_at = now.map(|t| t + (RETRY_MS << tries.min(5)));
+        let retry_at = now.map(|t| t + if tries == 0 { FIRST_RETRY_MS } else { RETRY_MS << (tries - 1).min(5) });
         self.failed.push(Failed { url: String::from(url), tries, retry_at, wanted: Cell::new(false) });
     }
 
@@ -455,7 +464,7 @@ impl ImageStore {
                 if self.fail_log.len() < 16 {
                     self.fail_log.push((String::from(host_of(&url)), result));
                 }
-                self.mark_failed(&url, if result > DECODE_ERROR { Some(Self::now_ms()) } else { None });
+                self.mark_failed(&url, if result > DECODE_ERROR && result != MISSING { Some(Self::now_ms()) } else { None });
                 self.decode_fail = self.decode_fail.saturating_add(1);
             }
         }

@@ -26,7 +26,30 @@ pub struct Facts {
     pub born: String,
     pub died: String,
     pub country: String,
-    pub shows: Vec<MetaPreview>,
+}
+
+/// A series, and TVmaze's own picture of it for when MetaHub has none.
+pub type Show = (MetaPreview, String);
+
+/// What is still on its way for a page.
+pub const FACTS: u8 = 1;
+pub const FILMS: u8 = 2;
+pub const SERIES: u8 = 4;
+pub const BIO: u8 = 8;
+
+pub enum Answer {
+    Facts(Option<Facts>),
+    Films(Vec<MetaPreview>),
+    Series(Vec<Show>),
+    Bio(String),
+}
+
+/// What can be asked once the facts are in.
+#[derive(Debug, PartialEq)]
+pub enum Next {
+    Series(u64),
+    /// Name and day of birth.
+    Bio(String, String),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -53,10 +76,15 @@ pub struct PersonPage {
     pub who: Person,
     pub facts: Facts,
     pub bio: String,
-    /// Answers that are still on their way.
-    pub left: usize,
-    /// Newest first.
+    /// Answers that are still on their way: `FACTS` and so on.
+    pub wait: u8,
+    /// The number of the request: late answers for another page are not taken.
+    pub asked: u32,
+    /// TVmaze's pictures of the series, by IMDb number.
+    pub spare: Vec<(String, String)>,
+    /// Newest first, until someone moved in the row: then nothing changes place.
     titles: Vec<usize>,
+    touched: bool,
     /// All, films, series.
     pub tab: usize,
     pub focus: Focus,
@@ -70,6 +98,11 @@ pub struct PersonPage {
 pub const TABS: [&str; 3] = ["All", "Movies", "Series"];
 
 impl PersonPage {
+    /// All of them, whatever the tab.
+    pub fn titles(&self) -> &[usize] {
+        &self.titles
+    }
+
     /// "Born: November 4, 1969 (age 57)"
     pub fn born_line(&self) -> String {
         let f = &self.facts;
@@ -127,15 +160,14 @@ pub fn parse_facts(v: &Value) -> Option<Facts> {
         born: text(v, "birthday"),
         died: text(v, "deathday"),
         country: v.get("country").map(|c| text(c, "name")).unwrap_or_default(),
-        shows: Vec::new(),
     })
 }
 
 /// The series someone has a part in. Being oneself in a talk show is no part, and without an
 /// IMDb number nothing could be opened.
-pub fn parse_shows(body: &[u8]) -> Vec<MetaPreview> {
+pub fn parse_shows(body: &[u8]) -> Vec<Show> {
     let v = json::parse_bytes(body).unwrap_or(Value::Null);
-    let mut out: Vec<MetaPreview> = Vec::new();
+    let mut out: Vec<Show> = Vec::new();
     for c in v.as_array().unwrap_or(&[]) {
         if c.get("self").and_then(Value::as_bool).unwrap_or(false) {
             continue;
@@ -145,11 +177,12 @@ pub fn parse_shows(body: &[u8]) -> Vec<MetaPreview> {
             None => continue,
         };
         let id = show.get("externals").map(|e| text(e, "imdb")).unwrap_or_default();
-        if !id.starts_with("tt") || out.iter().any(|m| m.id == id) {
+        if !id.starts_with("tt") || out.iter().any(|m| m.0.id == id) {
             continue;
         }
         let year: String = text(show, "premiered").chars().take(4).collect();
-        out.push(MetaPreview {
+        let picture = show.get("image").map(|i| text(i, "medium")).unwrap_or_default();
+        out.push((MetaPreview {
             type_name: String::from("series"),
             name: text(show, "name"),
             poster: Some(format!("https://images.metahub.space/poster/small/{}/img", id)),
@@ -157,7 +190,7 @@ pub fn parse_shows(body: &[u8]) -> Vec<MetaPreview> {
             release_info: Some(year).filter(|y| !y.is_empty()),
             id,
             ..MetaPreview::default()
-        });
+        }, picture));
     }
     out
 }
@@ -169,12 +202,15 @@ pub fn fetch_facts(who: &Person) -> Option<Facts> {
         fetch(&format!("https://api.tvmaze.com/search/people?q={}", net::percent_encode(&who.name)), 10)?
     };
     let v = json::parse_bytes(&body).ok()?;
-    let mut f = match v.as_array() {
-        Some(hits) => hits.iter().filter_map(|h| h.get("person")).find(|p| person(p).map_or(false, |p| p.name.to_lowercase() == who.name.to_lowercase())).and_then(parse_facts)?,
-        None => parse_facts(&v)?,
-    };
-    f.shows = fetch(&format!("https://api.tvmaze.com/people/{}/castcredits?embed=show", f.id), 12).map(|b| parse_shows(&b)).unwrap_or_default();
-    Some(f)
+    match v.as_array() {
+        Some(hits) => hits.iter().filter_map(|h| h.get("person")).find(|p| person(p).map_or(false, |p| p.name.to_lowercase() == who.name.to_lowercase())).and_then(parse_facts),
+        None => parse_facts(&v),
+    }
+}
+
+/// The slowest answer, so the facts do not wait for it.
+pub fn fetch_shows(id: u64) -> Vec<Show> {
+    fetch(&format!("https://api.tvmaze.com/people/{}/castcredits?embed=show", id), 12).map(|b| parse_shows(&b)).unwrap_or_default()
 }
 
 /// "(mə-KON-ə-hay; born 1969)" to "(born 1969)": how a name sounds is written in letters no TV font has.
@@ -250,8 +286,11 @@ impl AppState {
             who,
             facts: Facts::default(),
             bio: String::new(),
-            left: 0,
+            wait: 0,
+            asked: 0,
+            spare: Vec::new(),
             titles: Vec::new(),
+            touched: false,
             tab: 0,
             focus: Focus::Row,
             idx: 0,
@@ -325,14 +364,70 @@ impl AppState {
         self.person().map_or(false, |p| crate::gfx::person_text_is_long(&p.bio, self.menu_zoom()))
     }
 
-    pub fn person_facts(&mut self, facts: Option<Facts>) {
-        if let Some(mut f) = facts {
-            let shows = core::mem::take(&mut f.shows);
-            if let Some(p) = self.people.last_mut() {
-                p.facts = f;
+    /// A new request for the page on top. Says who, and whether the series can be asked
+    /// for at once: with the number from the cast row they need not wait for the facts.
+    pub fn person_asks(&mut self, number: u32) -> Option<(Person, bool)> {
+        let p = self.people.last_mut()?;
+        p.wait = FACTS | FILMS | SERIES | BIO;
+        p.asked = number;
+        Some((p.who.clone(), p.who.id > 0))
+    }
+
+    /// One answer is in. Says what to ask next.
+    pub fn person_answer(&mut self, answer: Answer) -> Vec<Next> {
+        let mut next = Vec::new();
+        let done = match answer {
+            Answer::Facts(f) => {
+                let found = f.as_ref().map(|f| f.id);
+                self.person_facts(f);
+                if let Some(p) = self.people.last() {
+                    // The year of birth tells people with the same name apart.
+                    next.push(Next::Bio(p.who.name.clone(), p.facts.born.clone()));
+                    match found {
+                        Some(id) if p.who.id == 0 => next.insert(0, Next::Series(id)),
+                        None if p.who.id == 0 => return self.person_done(FACTS | SERIES, next),
+                        _ => {}
+                    }
+                }
+                FACTS
             }
-            self.person_add(&shows, "series");
+            Answer::Films(list) => {
+                self.person_films(&list);
+                FILMS
+            }
+            Answer::Series(list) => {
+                self.person_series(&list);
+                SERIES
+            }
+            Answer::Bio(text) => {
+                if let Some(p) = self.people.last_mut() {
+                    p.bio = text;
+                }
+                BIO
+            }
+        };
+        self.person_done(done, next)
+    }
+
+    fn person_done(&mut self, parts: u8, next: Vec<Next>) -> Vec<Next> {
+        if let Some(p) = self.people.last_mut() {
+            p.wait &= !parts;
         }
+        next
+    }
+
+    pub fn person_facts(&mut self, facts: Option<Facts>) {
+        if let (Some(f), Some(p)) = (facts, self.people.last_mut()) {
+            p.facts = f;
+        }
+    }
+
+    pub fn person_series(&mut self, shows: &[Show]) {
+        if let Some(p) = self.people.last_mut() {
+            p.spare = shows.iter().filter(|s| !s.1.is_empty()).map(|s| (s.0.id.clone(), s.1.clone())).collect();
+        }
+        let list: Vec<MetaPreview> = shows.iter().map(|s| s.0.clone()).collect();
+        self.person_add(&list, "series");
     }
 
     pub fn person_films(&mut self, found: &[MetaPreview]) {
@@ -344,22 +439,15 @@ impl AppState {
     }
 
     fn person_add(&mut self, list: &[MetaPreview], kind: &str) {
-        let new = feed::merge(&mut self.metas, list, &feed::cinemeta(kind), feed::MAX_ROW);
-        let here = self.person_titles().get(self.person().map_or(0, |p| p.idx)).copied();
+        let mut new = feed::merge(&mut self.metas, list, &feed::cinemeta(kind), feed::MAX_ROW);
         let metas = &self.metas;
         if let Some(p) = self.people.last_mut() {
-            for i in new {
-                if !p.titles.contains(&i) {
-                    p.titles.push(i);
-                }
-            }
-            p.titles.sort_by_key(|&i| core::cmp::Reverse(metas[i].year));
-        }
-        // Someone who already moved stays on the same title.
-        let view = self.person_titles();
-        if let Some(p) = self.people.last_mut() {
-            if p.idx > 0 {
-                p.idx = here.and_then(|h| view.iter().position(|&i| i == h)).unwrap_or(0);
+            new.retain(|i| !p.titles.contains(i));
+            new.sort_by_key(|&i| core::cmp::Reverse(metas[i].year));
+            p.titles.extend(new);
+            // Once someone moved, what is new goes at the end: no tile changes its place.
+            if !p.touched {
+                p.titles.sort_by_key(|&i| core::cmp::Reverse(metas[i].year));
             }
         }
     }
@@ -390,6 +478,9 @@ impl AppState {
                 page.idx = 0;
             }
             return AppAction::None;
+        }
+        if page.focus == Focus::Row && matches!(key, NavKey::Left | NavKey::Right | NavKey::Select) && !view.is_empty() {
+            page.touched = true;
         }
         match (page.focus, key) {
             (_, NavKey::Back) => return self.leave_person(),

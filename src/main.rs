@@ -529,6 +529,11 @@ struct Feeds {
     cast_for: String,
     /// The page of a person.
     person: u32,
+    /// When it was asked for, when each answer came (facts, films, series, text), and
+    /// whether the time of the pictures is still to be logged.
+    person_t0: i64,
+    person_ms: [i64; 4],
+    person_pictures: bool,
     /// Not before this moment: the next try to send something, and the next sync.
     push_at: i64,
     sync_at: i64,
@@ -724,13 +729,23 @@ fn request_cast(state: &AppState, feeds: &mut Feeds) {
 fn request_person(state: &mut AppState, feeds: &mut Feeds) {
     bg::cancel(Slot::Person);
     feeds.person += 1;
+    feeds.person_t0 = unsafe { nuvio_now_ms() };
+    feeds.person_ms = [0; 4];
+    feeds.person_pictures = true;
     if let Some(p) = state.people.last_mut() {
         p.today = people::day_of(unix_now());
-        p.left = 2;
-        let who = p.who.clone();
+    }
+    if let Some((who, series_now)) = state.person_asks(feeds.person) {
         submit_catalog(Slot::Person, feeds.person, 1, &feed::cinemeta("movie"), &[("search", &who.name)], None);
+        if series_now {
+            request_series(feeds, who.id);
+        }
         bg::submit(Slot::Person, feeds.person, 0, true, Box::new(move || Got::Person(people::fetch_facts(&who).map(Box::new))));
     }
+}
+
+fn request_series(feeds: &Feeds, id: u64) {
+    bg::submit(Slot::Person, feeds.person, 3, true, Box::new(move || Got::Shows(people::fetch_shows(id))));
 }
 
 /// Most add-ons do not say how long each episode is.
@@ -1212,32 +1227,27 @@ fn pump_background(fd: c_int, state: &mut AppState, feeds: &mut Feeds, store: &m
                 }
                 log_bytes(fd, format!("[nuvio-rs] newest version: {} (this is {})", if state.update_latest.is_empty() { "unknown" } else { &state.update_latest }, app::VERSION).as_bytes());
             }
-            (Slot::Person, got) if done.gen == feeds.person && !state.people.is_empty() => {
-                match got {
-                    Got::Person(facts) => {
-                        state.person_facts(facts.map(|f| *f));
-                        // The year of birth tells people with the same name apart.
-                        if let Some(p) = state.people.last_mut() {
-                            let (name, born) = (p.who.name.clone(), p.facts.born.clone());
-                            p.left += 1;
-                            bg::submit(Slot::Person, feeds.person, 2, true, Box::new(move || Got::Bio(people::fetch_bio(&name, &born))));
-                        }
+            (Slot::Person, got) if done.gen == feeds.person && state.person().map_or(false, |p| p.asked == done.gen) => {
+                let (at, answer) = match got {
+                    Got::Person(facts) => (0, people::Answer::Facts(facts.map(|f| *f))),
+                    Got::Catalog(list) => (1, people::Answer::Films(list)),
+                    // The films are the only answer that can fail this way.
+                    Got::Failed => (1, people::Answer::Films(Vec::new())),
+                    Got::Shows(list) => (2, people::Answer::Series(list)),
+                    Got::Bio(s) => (3, people::Answer::Bio(s)),
+                    _ => continue,
+                };
+                feeds.person_ms[at] = unsafe { nuvio_now_ms() } - feeds.person_t0;
+                for next in state.person_answer(answer) {
+                    match next {
+                        people::Next::Series(id) => request_series(feeds, id),
+                        people::Next::Bio(name, born) => bg::submit(Slot::Person, feeds.person, 2, true, Box::new(move || Got::Bio(people::fetch_bio(&name, &born)))),
                     }
-                    Got::Catalog(list) => state.person_films(&list),
-                    Got::Bio(s) => {
-                        if let Some(p) = state.people.last_mut() {
-                            p.bio = s;
-                        }
-                    }
-                    _ => {}
                 }
-                if let Some(p) = state.people.last_mut() {
-                    p.left = p.left.saturating_sub(1);
-                }
-                if state.person().map_or(false, |p| p.left == 0) {
-                    let n = state.person_titles().len();
-                    let p = &state.people[state.people.len() - 1];
-                    log_bytes(fd, format!("[nuvio-rs] person: {} titles, {} letters of text, photo {}", n, p.bio.len(), !p.facts.photo.is_empty()).as_bytes());
+                if let Some(p) = state.person().filter(|p| p.wait == 0) {
+                    let [facts, films, series, bio] = feeds.person_ms;
+                    log_bytes(fd, format!("[nuvio-rs] person: {} titles, {} letters of text, photo {}", p.titles().len(), p.bio.len(), !p.facts.photo.is_empty()).as_bytes());
+                    log_bytes(fd, format!("[nuvio-rs] person answers after ms: facts={} films={} series={} bio={}", facts, films, series, bio).as_bytes());
                 }
             }
             (Slot::Cast, Got::Cast(list)) if done.gen == feeds.cast => {
@@ -3921,6 +3931,11 @@ fn run_interactive_ui(
                 } else {
                     present(&linear_fb);
                 }
+            }
+            // For the log: when the posters on a person's page were all there.
+            if feeds.person_pictures && !dirty && state.screen == Screen::Person && state.person().map_or(false, |p| p.wait & (people::FILMS | people::SERIES) == 0) && images.missing() == 0 {
+                feeds.person_pictures = false;
+                log_bytes(fd, format!("[nuvio-rs] person pictures after {} ms", nuvio_now_ms() - feeds.person_t0).as_bytes());
             }
             // Drawing takes longer than a pass, so there is nothing left to wait for.
             ps5_io::usleep(if nuvio_now_ms() - pass_at >= 12 { 1_000 } else { 12_000 });

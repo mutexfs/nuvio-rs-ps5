@@ -3044,7 +3044,7 @@ impl AppState {
             };
             self.sidebar_idx = SidebarItem::screen_index(self.screen);
             // Left before everything about the person was there.
-            if self.screen == Screen::Person && self.person().map_or(false, |p| p.left > 0) {
+            if self.screen == Screen::Person && self.person().map_or(false, |p| p.wait != 0) {
                 return AppAction::LoadPerson;
             }
             return AppAction::None;

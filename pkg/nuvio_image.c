@@ -271,8 +271,10 @@ static int img_fetch_http(const char *url, uint8_t **out_buf, size_t *out_len) {
     close(fd);
     if (len < 16) { free(buf); return -9; }
     if (memcmp(buf, "HTTP/1.1 200", 12) != 0 && memcmp(buf, "HTTP/1.1 206", 12) != 0) {
+        /* -14: the site does not have it. -10: it is busy or something went wrong, so try again. */
+        int rc = memcmp(buf, "HTTP/1.1 404", 12) == 0 || memcmp(buf, "HTTP/1.1 410", 12) == 0 ? -14 : -10;
         free(buf);
-        return -10;
+        return rc;
     }
     uint8_t *hdr_end = NULL;
     for (size_t i = 0; i + 3 < len; ++i) {

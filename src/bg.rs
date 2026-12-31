@@ -43,7 +43,7 @@ pub enum Slot {
     SubFile,
     /// Photos of the cast.
     Cast,
-    /// The page of one of them: 0 who it is and the series, 1 the films, 2 the text.
+    /// The page of one of them: 0 who it is, 1 the films, 2 the text, 3 the series.
     Person,
     /// The trailer, when a title's own add-on has none.
     Trailer,
@@ -78,6 +78,7 @@ pub enum Got {
     Cues(Option<Vec<SubtitleCue>>),
     Cast(Vec<Person>),
     Person(Option<Box<crate::people::Facts>>),
+    Shows(Vec<crate::people::Show>),
     Bio(String),
     Bytes(Vec<u8>),
     Trailer(String),

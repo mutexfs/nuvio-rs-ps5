@@ -123,21 +123,96 @@ fn preview_size() -> usize {
     std::env::var("NUVIO_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 
+/// The answers come one by one; what is shown stays where it is.
+fn person_order(fb: &mut Vec<u32>, images: &mut image::ImageStore, films: &[addons::MetaPreview]) {
+    use people::{Answer, Next, BIO, FACTS, FILMS, SERIES};
+    let show = |i: usize, year: &str| (addons::MetaPreview { id: format!("tt80000{:02}", i), type_name: "series".into(), name: format!("Series {}", i), release_info: Some(year.into()), ..Default::default() }, String::new());
+    let open = |id: u64| {
+        let mut st = AppState::new();
+        st.screen = Screen::Detail;
+        st.detail_meta_idx = 8;
+        st.detail_section = DetailSection::Cast;
+        st.handle_key(app::NavKey::Select);
+        st.people[0].who.id = id;
+        st.people[0].today = "2026-12-30".into();
+        let (who, series_now) = st.person_asks(1).unwrap();
+        assert_eq!((series_now, who.id), (id > 0, id));
+        assert_eq!(st.person().unwrap().wait, FACTS | FILMS | SERIES | BIO);
+        st
+    };
+    let facts = || Some(people::Facts { id: 7, born: "1956-03-07".into(), country: "United States".into(), ..Default::default() });
+    let years = |st: &AppState| st.person_titles().iter().map(|&i| st.metas[i].year).collect::<Vec<_>>();
+
+    // Without the number, the series and the text wait for the facts.
+    let mut st = open(0);
+    let name = st.person().unwrap().who.name.clone();
+    assert_eq!(st.person_answer(Answer::Facts(facts())), [Next::Series(7), Next::Bio(name.clone(), "1956-03-07".into())]);
+    assert_eq!(st.person().unwrap().wait, FILMS | SERIES | BIO);
+    // Nobody found: no series to wait for, the text is still asked.
+    let mut st = open(0);
+    assert_eq!(st.person_answer(Answer::Facts(None)), [Next::Bio(name.clone(), "".into())]);
+    assert_eq!(st.person().unwrap().wait, FILMS | BIO);
+
+    // With the number they do not: the films show while the rest is on its way.
+    let mut st = open(7);
+    assert!(st.person_answer(Answer::Films(films[..6].to_vec())).is_empty());
+    assert_eq!((st.person().unwrap().wait, st.person_titles().len()), (FACTS | SERIES | BIO, 6));
+    assert_eq!(st.person_answer(Answer::Facts(facts())), [Next::Bio(name, "1956-03-07".into())]);
+    gpu_soft::render_app(fb, &st, images);
+    save_png("/work/previews/person_half.png", fb);
+    // Not moved yet: a newer series goes to the front.
+    st.person_answer(Answer::Series(vec![show(1, "2025")]));
+    assert_eq!(years(&st)[0], 2025);
+    // Moved: what comes now goes at the end, and every tile stays where it was.
+    st.handle_key(app::NavKey::Right);
+    let (before, idx) = (st.person_titles(), st.person().unwrap().idx);
+    st.person_answer(Answer::Series(vec![show(2, "1999"), show(3, "2030")]));
+    let after = st.person_titles();
+    assert_eq!((&after[..before.len()], st.person().unwrap().idx), (&before[..], idx));
+    assert_eq!(years(&st)[before.len()..], [2030, 1999]);
+    st.person_answer(Answer::Bio("A text.".into()));
+    assert_eq!((st.person().unwrap().wait, st.person().unwrap().bio.as_str()), (0, "A text."));
+
+    // MetaHub first; when it has no poster, TVmaze's picture, not the backdrop.
+    let mut st = open(7);
+    let mut one = show(9, "2020");
+    one.0.poster = Some("https://images.metahub.space/poster/small/tt8000009/img".into());
+    one.0.background = Some("https://images.metahub.space/background/medium/tt8000009/img".into());
+    one.1 = "https://pictures.test/spare.jpg".into();
+    st.person_answer(Answer::Series(vec![one]));
+    let (meta, page) = (&st.metas[st.person_titles()[0]], st.person().unwrap());
+    let mut pictures = image::ImageStore::new();
+    let first = gfx::person_key(&pictures, meta, page);
+    assert_eq!(first, image::card_key("https://images.metahub.space/poster/small/tt8000009/img.jpg"));
+    // Nothing listens here, so the download fails.
+    pictures.ensure(&first);
+    for _ in 0..500 {
+        if pictures.pending_len() == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        pictures.pump();
+    }
+    assert!(pictures.has_failed(&first));
+    assert_eq!(gfx::person_key(&pictures, meta, page), image::card_key("https://pictures.test/spare.jpg"));
+    println!("PASS the answers about a person");
+}
+
 /// The way through people and titles and back, then how the page looks in every size.
 fn person_page(fb: &mut Vec<u32>, images: &mut image::ImageStore) {
     use app::NavKey::*;
     let shows = br#"[
         {"self":true,"_embedded":{"show":{"name":"Talk Show","premiered":"2010-01-01","externals":{"imdb":"tt0000009"}}}},
-        {"self":false,"_embedded":{"show":{"name":"Breaking Bad","premiered":"2008-01-20","externals":{"imdb":"tt0903747"}}}},
+        {"self":false,"_embedded":{"show":{"name":"Breaking Bad","premiered":"2008-01-20","externals":{"imdb":"tt0903747"},"image":{"medium":"https://pictures.test/medium.jpg","original":"https://pictures.test/big.jpg"}}}},
         {"self":false,"_embedded":{"show":{"name":"Breaking Bad","premiered":"2008-01-20","externals":{"imdb":"tt0903747"}}}},
         {"self":false,"_embedded":{"show":{"name":"No number","premiered":null,"externals":{"imdb":null}}}},
         {"self":false,"_embedded":{"show":{"name":"Your Honor","premiered":"2020-12-06","externals":{"imdb":"tt7440726"}}}}]"#;
     let shows = people::parse_shows(shows);
-    assert_eq!(shows.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Breaking Bad", "Your Honor"]);
+    assert_eq!(shows.iter().map(|s| s.0.name.as_str()).collect::<Vec<_>>(), ["Breaking Bad", "Your Honor"]);
+    assert_eq!((shows[0].1.as_str(), shows[1].1.as_str()), ("https://pictures.test/medium.jpg", ""));
     let v = json::parse_bytes(br#"{"id":14245,"name":"Bryan Cranston","country":{"name":"United States"},"birthday":"1956-03-07","deathday":null,"image":{"medium":"m","original":"o"}}"#).unwrap();
     let mut facts = people::parse_facts(&v).unwrap();
     assert_eq!((facts.id, facts.photo.as_str(), facts.died.as_str()), (14245, "o", ""));
-    facts.shows = shows;
 
     // Two people with one name: the year of birth decides.
     let two = r#"{"query":{"pages":[
@@ -160,11 +235,12 @@ fn person_page(fb: &mut Vec<u32>, images: &mut image::ImageStore) {
     assert_eq!(st.handle_key(Select), app::AppAction::LoadPerson);
     assert_eq!((st.screen, st.person().unwrap().who.name.clone()), (Screen::Person, who.clone()));
     let p = st.people.last_mut().unwrap();
-    p.left = 3;
+    p.wait = people::FACTS | people::FILMS | people::SERIES | people::BIO;
     p.today = "2026-12-30".into();
     gpu_soft::render_app(fb, &st, images);
     save_png("/work/previews/person_loading.png", fb);
     st.person_facts(Some(facts));
+    st.person_series(&shows);
     assert_eq!(st.person().unwrap().born_line(), "Born: March 7, 1956 (age 70)  \u{2022}  United States");
     let film = |i: usize, name: &str, year: &str| addons::MetaPreview { id: format!("tt90000{:02}", i), type_name: "movie".into(), name: name.into(), release_info: Some(year.into()), ..Default::default() };
     let mut films: Vec<_> = (0..14).map(|i| film(i, ["Drive", "Argo", "Isle of Dogs", "Godzilla"][i % 4], &format!("{}", 2003 + i))).collect();
@@ -175,7 +251,7 @@ fn person_page(fb: &mut Vec<u32>, images: &mut image::ImageStore) {
     assert_eq!((years.len(), years[0]), (16, 2020));
     assert!(years.windows(2).all(|w| w[0] >= w[1]) && st.person_has_tabs());
     let p = st.people.last_mut().unwrap();
-    p.left = 0;
+    p.wait = 0;
     p.bio = "Bryan Lee Cranston (born March 7, 1956) is an American actor, director and producer. He established himself as a leading actor in both comedic and dramatic works on stage and screen. ".repeat(6);
     st.handle_key(NextPage);
     st.handle_key(NextPage);
@@ -234,6 +310,8 @@ fn person_page(fb: &mut Vec<u32>, images: &mut image::ImageStore) {
     }
     assert_eq!(st.people.len(), 0);
 
+    person_order(fb, images, &films);
+
     let list = |v: &[i64]| extras::chapter_list(v.iter().map(|&t| (t, String::new())).collect());
     assert!(list(&[0]).is_empty() && list(&[5, 5]).is_empty());
     let c = list(&[60_000, 0, 60_000, -1, 120_000]);
@@ -245,15 +323,16 @@ fn person_page(fb: &mut Vec<u32>, images: &mut image::ImageStore) {
         let v = json::parse_bytes(&read("person")).unwrap();
         let hit = v.as_array().unwrap()[0].get("person").unwrap().clone();
         let mut f = people::parse_facts(&hit).unwrap();
-        f.shows = people::parse_shows(&read("shows"));
+        let found = people::parse_shows(&read("shows"));
         let mut st = AppState::new();
         st.screen = Screen::Detail;
         st.detail_meta_idx = 8;
         st.detail_section = DetailSection::Cast;
         st.handle_key(Select);
         st.people[0].who.name = name.into();
-        let (born, shows) = (f.born.clone(), f.shows.len());
+        let (born, shows) = (f.born.clone(), found.len());
         st.person_facts(Some(f));
+        st.person_series(&found);
         st.person_films(&addons::parse_catalog_response(&read("films")));
         println!("LIVE {} born {} shows {} titles {:?}", name, born, shows, st.person_titles().iter().map(|&i| format!("{} {}", st.metas[i].name, st.metas[i].year)).collect::<Vec<_>>());
         println!("LIVE bio: {}", people::pick_bio(&read("bio"), name, &born).chars().take(160).collect::<String>());
@@ -921,13 +1000,14 @@ fn test_image_retry(webp: &'static [u8]) {
     std::thread::spawn(move || {
         let mut n = 0;
         // Exactly what is asked for below, then the port is free again.
-        for c in l.incoming().take(4) {
+        for c in l.incoming().take(5) {
             let mut c = c.unwrap();
             let mut b = [0u8; 4096];
             let got = c.read(&mut b).unwrap();
             let bad = String::from_utf8_lossy(&b[..got]).contains("bad");
-            n += !bad as u32;
-            let (code, body): (u32, &[u8]) = if bad { (200, b"not a picture at all") } else if n < 3 { (502, b"{}") } else { (200, webp) };
+            let gone = String::from_utf8_lossy(&b[..got]).contains("gone");
+            n += (!bad && !gone) as u32;
+            let (code, body): (u32, &[u8]) = if gone { (404, b"{}") } else if bad { (200, b"not a picture at all") } else if n < 3 { (502, b"{}") } else { (200, webp) };
             let _ = c.write_all(format!("HTTP/1.1 {} X\r\nContent-Length: {}\r\n\r\n", code, body.len()).as_bytes());
             let _ = c.write_all(body);
             drop(c);
@@ -952,7 +1032,7 @@ fn test_image_retry(webp: &'static [u8]) {
     assert!(st.has_failed(good) && st.has_failed(bad));
     assert_eq!(asked.try_iter().count(), 2);
     let t = image::ImageStore::now_ms();
-    st.retry_failed(t + 20_000);
+    st.retry_failed(t + 2_000);
     assert_eq!(st.pending_len(), 0); // too early
     st.retry_failed(t + 31_000);
     assert!(st.has_failed(good)); // the backup picture stays while it tries
@@ -961,14 +1041,22 @@ fn test_image_retry(webp: &'static [u8]) {
     st.retry_failed(t + 31_000 + 600_000);
     assert_eq!(st.pending_len(), 0); // not drawn any more: left alone
     st.ensure(good);
-    st.retry_failed(t + 45_000);
+    st.retry_failed(t + 15_000);
     assert_eq!(st.pending_len(), 0); // waits longer the second time
-    st.retry_failed(t + 70_000);
+    st.retry_failed(t + 45_000);
     settle(&mut st);
     assert!(st.is_cached(good) && !st.has_failed(good));
     st.ensure(bad);
     st.retry_failed(i64::MAX);
     assert_eq!(st.pending_len(), 0); // cannot be read: never again
+    let gone = "https://x.test/gone.jpg";
+    st.ensure(gone);
+    settle(&mut st);
+    assert!(st.has_failed(gone));
+    assert_eq!(st.fail_log.last().map(|f| f.1), Some(-14));
+    st.ensure(gone);
+    st.retry_failed(i64::MAX);
+    assert_eq!(st.pending_len(), 0); // the site does not have it: never again
     println!("PASS images (retry after a failed download)");
 }
 

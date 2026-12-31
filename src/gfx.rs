@@ -1036,6 +1036,16 @@ fn poster_key(images: &ImageStore, meta: &MetaItem) -> String {
     first_working(images, &[&meta.poster, &hub, &meta.background])
 }
 
+/// On a person's page a series has TVmaze's picture to fall back on, before the backdrop.
+pub fn person_key(images: &ImageStore, meta: &MetaItem, page: &crate::people::PersonPage) -> String {
+    let spare = match page.spare.iter().find(|s| s.0 == meta.id) {
+        Some(s) => s.1.as_str(),
+        None => return poster_key(images, meta),
+    };
+    let hub = format!("https://images.metahub.space/poster/small/{}/img.jpg", meta.id);
+    first_working(images, &[&meta.poster, &hub, spare])
+}
+
 fn landscape_key(images: &ImageStore, meta: &MetaItem) -> String {
     let hub = if meta.lookup_id().starts_with("tt") {
         format!("https://images.metahub.space/background/medium/{}/img", meta.lookup_id())
@@ -1843,10 +1853,27 @@ fn draw_poster_card(
     p: &Palette,
     show_subtitle: bool,
 ) {
-    let r = dp(12.0);
     let key = poster_key(images, meta);
-    images.ensure(&key);
-    if !card_art(fb, images, &key, x, y, w, h, r) {
+    draw_keyed_card(fb, images, meta, &key, x, y, w, h, focused, p, show_subtitle);
+}
+
+/// A poster card with the picture already chosen.
+fn draw_keyed_card(
+    fb: &mut [u32],
+    images: &mut ImageStore,
+    meta: &MetaItem,
+    key: &str,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    focused: bool,
+    p: &Palette,
+    show_subtitle: bool,
+) {
+    let r = dp(12.0);
+    images.ensure(key);
+    if !card_art(fb, images, key, x, y, w, h, r) {
         draw_fallback_art(fb, x, y, w, h, r, &meta.id, 0);
     }
     if focused {
@@ -3647,7 +3674,7 @@ fn draw_person(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
         y += LH_BODY_M + 20;
     }
     let lines = if page.open { (lh() - y - dp(56.0)) / LH_BODY_M } else { s.lines };
-    if page.bio.is_empty() && page.left > 0 {
+    if page.bio.is_empty() && page.wait & crate::people::BIO != 0 {
         for i in 0..s.lines.min(3) {
             fill_rounded(fb, s.x, y + i * LH_BODY_M + 6, s.text_w * (9 - i) / 10, 24, 8, p.background_card);
         }
@@ -3689,7 +3716,7 @@ fn draw_person(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
     let (cw, ch, gap) = (PERSON_CARD_W, PERSON_CARD_W * 3 / 2, dp(12.0));
     let fits = (lw() - x0 * 2 + gap) / (cw + gap);
     if view.is_empty() {
-        if page.left > 0 {
+        if page.wait & (crate::people::FILMS | crate::people::SERIES) != 0 {
             for c in 0..fits {
                 fill_rounded(fb, x0 + c * (cw + gap), y, cw, ch, r, p.background_card);
             }
@@ -3702,11 +3729,32 @@ fn draw_person(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
     for (i, &mi) in view.iter().enumerate().skip(first).take(fits + 1) {
         let x = x0 + (i - first) * (cw + gap);
         if let Some(m) = state.metas.get(mi).filter(|_| x < lw()) {
-            draw_poster_card(fb, images, m, x, y, cw, ch, page.focus == Focus::Row && i == page.idx, p, true);
+            let key = person_key(images, m, page);
+            draw_keyed_card(fb, images, m, &key, x, y, cw, ch, page.focus == Focus::Row && i == page.idx, p, true);
         }
     }
-    let ahead = view.iter().skip(first + fits + 1).take(fits).copied();
-    prepare_titles(state, images, (AHEAD_PERSON, page.idx, view.len(), state.people.len()), ahead);
+    prepare_person(state, images, page, &view, first, fits);
+}
+
+/// Asks for the next two screens of the row, and the first screen of the other tabs.
+fn prepare_person(state: &AppState, images: &mut ImageStore, page: &crate::people::PersonPage, view: &[usize], first: usize, fits: usize) {
+    // A picture that did not come asks for its backup, so that counts as a new place too.
+    let at = (AHEAD_PERSON, page.idx * 4 + page.tab, view.len(), images.failures() * 16 + state.people.len());
+    if images.ahead == at {
+        return;
+    }
+    images.ahead = at;
+    let mut list: Vec<usize> = view.iter().skip(first + fits + 1).take(fits * 2).copied().collect();
+    if state.person_has_tabs() {
+        for kind in [MediaType::Movie, MediaType::Series] {
+            list.extend(page.titles().iter().copied().filter(|&i| state.metas.get(i).map_or(false, |m| m.media_type == kind)).take(fits));
+        }
+    }
+    // The last one asked for comes first.
+    for m in list.iter().rev().filter_map(|&i| state.metas.get(i)) {
+        let key = person_key(images, m, page);
+        images.prepare(&key);
+    }
 }
 
 fn draw_detail(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Palette) {
