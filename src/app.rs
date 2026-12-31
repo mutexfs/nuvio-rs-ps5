@@ -542,7 +542,7 @@ pub const WHATS_NEW: (&str, &[&str]) = (
         "Hold Left or Right in a video to see where you are going",
         "Sharper menus on a 4K TV",
         "Press Cross on someone in the cast to see what else they are in",
-        "Chapters: press Up while a film plays",
+        "Smoother playback, and a short network outage no longer ends a film",
     ],
 );
 pub const SYNC_NOTICE: &str = "Changes now sync to your Nuvio account. Turn it off in Settings.";

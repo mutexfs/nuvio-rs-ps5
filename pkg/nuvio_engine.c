@@ -2896,8 +2896,13 @@ int nuvio_player_frame_ready(void) {
 
 /* Everything was read, shown and heard. */
 int nuvio_player_ended(void) {
-    return g_eof_reached && !g_seek_req && g_vq.count == 0 && !g_frame_ready &&
-           g_video_done == g_seek_serial && (!g_has_audio || g_audio_done == g_seek_serial);
+    static int64_t still_at = -1, still_from = 0;
+    if (!g_eof_reached || g_seek_req || g_vq.count != 0 || g_frame_ready || g_paused) { still_from = 0; return 0; }
+    if (g_video_done == g_seek_serial && (!g_has_audio || g_audio_done == g_seek_serial)) return 1;
+    /* Should a sound port or a decoder give up here: 5 s in which nothing moves are the end too. */
+    int64_t at = g_audio_clock_us + g_video_clock_us, now = now_us();
+    if (still_from == 0 || at != still_at) { still_at = at; still_from = now; }
+    return now - still_from > 5000000LL;
 }
 
 int64_t nuvio_now_ms(void) { return now_us() / 1000; }

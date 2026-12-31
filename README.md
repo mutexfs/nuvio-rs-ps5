@@ -39,7 +39,7 @@ have a look before you trust it.
   or SDR, because the PS5 can't send Dolby Vision.
 - **Sound**: stereo, Dolby Digital 5.1, 7.1 PCM, or untouched Dolby Digital, Dolby Digital Plus and TrueHD
   (with Atmos) for a receiver.
-- **Subtitles**: text, Blu-ray and DVD pictures, and add-ons, with your own size, colour and position.
+- **Subtitles**: text, Blu-ray and DVD pictures, and add-ons, with your own font, size, colour and background.
 - **Updates itself**: a banner tells you when a new version is out, and one button installs it.
 - **Extras**: pictures while you look for a place in a film, chapters, trailers inside the app, skip intro, next
   episode, what else an actor is in, and the source and tracks you picked last time.

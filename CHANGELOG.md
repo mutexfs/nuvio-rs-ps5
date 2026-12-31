@@ -12,6 +12,25 @@
 - "Restart and update" installs a new version and opens Nuvio RS again. The same after changing the picture output.
   This works from the update after this one on.
 - Discover, Search and Library load the next titles and posters before you get to them.
+- Sources in the add-on's own words, with its symbols and flags, so that you see the languages of the sound and the
+  subtitles before you open one. Settings, Playback, "Add-on's own source text". Asked for by AwysleyE (#29).
+- Your own font for subtitles: put .ttf or .otf files in a folder named "fonts" on a USB drive and choose one in Settings,
+  Appearance. The dark background behind subtitles goes from 10% to 100%. Asked for by ibrwo (#20).
+
+By [Andrea17982](https://github.com/Andrea17982):
+
+- The last pictures and the last sound of a film are played, and a film whose sound stops early no longer stands still (#21).
+- Even picture timing when the sound goes out in stereo (#22).
+- A network outage of up to a minute no longer ends the film; it goes on when the connection is back (#23).
+- The controls stay visible while an AV1 film is paused (#24).
+- DVDs and other videos with pixels that are not square have the right shape (#25).
+- Films with 5.1 or 7.1 sound are up to 7.7 dB louder in stereo, without distortion in loud scenes (#26).
+- When the video runs out of data it collects a few seconds before it goes on, instead of stopping again and again (#27).
+- Sound with more than 16 bits and the colours of the picture are finer: what does not fit becomes a faint noise instead
+  of steps (#1, #2).
+- The colours of a video follow its own label instead of its size (#3).
+- "4K menus (experimental)" in Settings, Appearance: the graphics chip draws the menus at the resolution of the TV. Off
+  unless you turn it on (#4).
 
 ## 0.14.9
 
