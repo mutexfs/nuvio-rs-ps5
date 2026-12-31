@@ -323,6 +323,8 @@ pub enum SettingId {
     Account,
     SyncNow,
     Info,
+    /// The heading of a part that opens and closes.
+    Section(Section),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -334,6 +336,8 @@ pub enum SettingKind {
     Slider,
     Action,
     Info,
+    /// A section heading; true while it is open. Its value says what is inside.
+    Header(bool),
 }
 
 #[derive(Clone, Debug)]
@@ -523,16 +527,68 @@ pub const SUBTITLE_COLORS: [u32; 5] = [
 
 pub const SUBTITLE_COLOR_LABELS: [&str; 5] = ["WHITE", "YELLOW", "CYAN", "GREEN", "AMBER"];
 
-pub const SETTINGS_CATEGORIES: &[&str] = &[
-    "Account",
-    "Appearance",
-    "Layout",
-    "Playback",
-    "Network",
-    "Integrations",
-    "Advanced",
-    "About",
-];
+/// The tabs of Settings: Android TV's categories, names and order. It also has Tracking;
+/// nothing here would go in it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SettingsCategory {
+    Account,
+    Profiles,
+    Appearance,
+    Layout,
+    ContentDiscovery,
+    Playback,
+    Integrations,
+    Advanced,
+    About,
+}
+
+impl SettingsCategory {
+    pub const ALL: [SettingsCategory; 9] = [Self::Account, Self::Profiles, Self::Appearance, Self::Layout, Self::ContentDiscovery, Self::Playback, Self::Integrations, Self::Advanced, Self::About];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Account => "Account",
+            Self::Profiles => "Profiles",
+            Self::Appearance => "Appearance",
+            Self::Layout => "Layout",
+            Self::ContentDiscovery => "Content & Discovery",
+            Self::Playback => "Playback",
+            Self::Integrations => "Integrations",
+            Self::Advanced => "Advanced",
+            Self::About => "About",
+        }
+    }
+}
+
+/// The parts of Playback, as on Android TV (its "Player" has nothing here).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Section {
+    StreamSelection,
+    UpNext,
+    SkipSegments,
+    PlayerInterface,
+    Audio,
+    Subtitles,
+    Video,
+    BufferNetwork,
+}
+
+impl Section {
+    pub const ALL: [Section; 8] = [Self::StreamSelection, Self::UpNext, Self::SkipSegments, Self::PlayerInterface, Self::Audio, Self::Subtitles, Self::Video, Self::BufferNetwork];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::StreamSelection => "Stream Selection",
+            Self::UpNext => "Up Next",
+            Self::SkipSegments => "Skip Segments",
+            Self::PlayerInterface => "Player Interface",
+            Self::Audio => "Audio",
+            Self::Subtitles => "Subtitles",
+            Self::Video => "Video",
+            Self::BufferNetwork => "Buffer & Network",
+        }
+    }
+}
 
 pub const VERSION: &str = "0.15.0";
 
@@ -797,8 +853,10 @@ pub struct AppState {
     pub usenet_probe: Option<ProbeResult>,
 
     // Settings (Horizon top-tab settings from nuvio-src)
-    pub settings_category: usize,
+    pub settings_category: SettingsCategory,
     pub settings_focus: usize,
+    /// The sections that are open, one bit each. Not saved.
+    pub settings_open: u16,
     pub sub_preset: SubtitleSize,
     pub sub_style: SubtitleStyle,
     /// File name of the font for subtitles, empty for the built-in one, and which ones there are.
@@ -1000,8 +1058,9 @@ impl AppState {
             usenet_focus: 0,
             usenet_health: UsenetHealth::default(),
             usenet_probe: None,
-            settings_category: 0,
+            settings_category: SettingsCategory::Account,
             settings_focus: 0,
+            settings_open: 1 << Section::StreamSelection as u16,
             sub_preset: SubtitleSize::NORMAL,
             sub_style: SubtitleStyle::netflix_default(),
             sub_font: String::new(),
@@ -2252,6 +2311,7 @@ impl AppState {
             }
             Screen::Settings => {
                 self.settings_focus = 0;
+                self.check_settings_category();
                 self.fonts_dirty = true;
             }
             _ => {}
@@ -2409,7 +2469,7 @@ impl AppState {
             self.library_type, self.library_sort, self.library_idx, opt(self.library_filter),
             self.stream_idx, self.sort_order as usize, self.stream_filter_idx,
             self.addons_focus, self.addon_input_mode as usize, self.addon_kb_idx, self.addon_shift as usize, self.addon_url_input.len(),
-            self.usenet_focus, self.usenet_cfg.tls as usize, self.usenet_cfg.conns as usize, self.settings_category, self.settings_focus, self.settings_dirty as usize,
+            self.usenet_focus, self.usenet_cfg.tls as usize, self.usenet_cfg.conns as usize, self.settings_category as usize, self.settings_focus, self.settings_open as usize, self.settings_dirty as usize,
             self.audio_delay, self.net_conns as usize, self.buffer_idx, self.start_buffer_idx,
             self.debrid_dialog as usize, self.cw_menu.as_ref().map_or(0, |m| m.1 + 1),
             self.account_focus, self.account_picking as usize, self.account_confirm as usize, self.pin_open as usize, self.pin.len(), self.pin_key,
@@ -2548,6 +2608,7 @@ impl AppState {
         self.screen = Screen::Settings;
         self.sidebar_focused = false;
         self.sidebar_idx = SidebarItem::screen_index(Screen::Settings);
+        self.check_settings_category();
     }
 
     pub fn open_profile_picker(&mut self) {
@@ -3459,16 +3520,31 @@ impl AppState {
         AppAction::None
     }
 
+    /// The tabs that have something in them.
+    pub fn settings_categories(&self) -> Vec<SettingsCategory> {
+        SettingsCategory::ALL.iter().copied().filter(|&c| c != SettingsCategory::Profiles || self.account_signed_in).collect()
+    }
+
+    /// Signed out: the Profiles tab is gone.
+    fn check_settings_category(&mut self) {
+        if !self.settings_categories().contains(&self.settings_category) {
+            self.settings_category = SettingsCategory::Account;
+            self.settings_focus = 0;
+        }
+    }
+
+    pub fn section_open(&self, part: Section) -> bool {
+        self.settings_open & (1 << part as u16) != 0
+    }
+
     pub fn settings_rows(&self) -> Vec<SettingRow> {
+        use SettingsCategory as Cat;
         use SettingId as Id;
         use SettingKind::*;
         let row = |id, kind, title, subtitle, value| SettingRow { id, kind, title, subtitle, value };
         let none = String::new;
-        let lang = |idx: usize, unset: &str| {
-            String::from(if idx == 0 { unset } else { LANGUAGES[(idx - 1) % LANGUAGES.len()].0 })
-        };
         match self.settings_category {
-            0 => {
+            Cat::Account => {
                 let mut rows = alloc::vec![row(
                     Id::Account,
                     Action,
@@ -3478,7 +3554,6 @@ impl AppState {
                 )];
                 if self.account_signed_in {
                     rows.push(row(Id::SyncNow, Action, "Sync now", "Get add-on changes made on another device", String::from(if self.account_busy { "Syncing..." } else { "" })));
-                    rows.push(row(Id::SwitchProfile, Action, "Switch profile", "Each profile has its own add-ons and Continue Watching", if self.account_profile_name.is_empty() { String::from("Not chosen") } else { self.account_profile_name.clone() }));
                     rows.push(row(Id::Share, Toggle(self.share), "Sync changes to your account", "Shows what you watch and save here in your other Nuvio apps", none()));
                     if self.share && !self.outbox.ops.is_empty() {
                         rows.push(row(Id::Info, Info, "Waiting to be sent", "Goes out by itself when Nuvio can be reached", format!("{}", self.outbox.ops.len())));
@@ -3487,74 +3562,49 @@ impl AppState {
                 }
                 rows
             }
-            1 => alloc::vec![
-                row(Id::Theme, Choice, "App Theme", "Accent and surface palette for the whole app", String::from(self.theme.label())),
-                row(Id::Amoled, Toggle(self.oled_true_black), "AMOLED black", "Use pure #000000 surfaces", none()),
-                row(Id::MenuSize, Choice, "Menu size", "Text, posters and buttons in the menus", String::from(MENU_SIZES[self.menu_size % MENU_SIZES.len()].0)),
-                row(Id::PlayerSize, Choice, "Player size", "Title, times and buttons during a video", String::from(PLAYER_SIZES[self.player_size % PLAYER_SIZES.len()].0)),
-                row(Id::SubSize, Slider, "Subtitle size", "100% is the normal size of Nuvio on Android TV", self.sub_preset.label()),
-                row(Id::SubFont, Choice, "Subtitle font", "Your own: put .ttf or .otf files in a folder named fonts on a USB drive", if self.sub_font.is_empty() { String::from("Nuvio") } else { String::from(self.sub_font.rsplit_once('.').map_or(self.sub_font.as_str(), |f| f.0)) }),
-                row(Id::SubColor, Choice, "Subtitle text color", "Netflix default is white", String::from(SUBTITLE_COLOR_LABELS[self.sub_color_idx % SUBTITLE_COLOR_LABELS.len()])),
-                row(Id::SubBox, Slider, "Subtitle background", "A dark box behind the text. 100% lets nothing shine through", crate::subtitles::box_label(self.sub_style.box_percent())),
-                row(Id::SubShadow, Toggle(self.sub_style.shadow_offset_px > 0), "Subtitle drop shadow", "Soft dark shadow behind subtitle text", none()),
-                row(Id::MenuSharp, Toggle(self.menu_sharp), "Sharper menus", "Clearer text and edges on a 4K TV", none()),
-                row(Id::MenuSounds, Choice, "Menu sounds", "Short sounds when you move, select or go back. Never during a video", String::from(MENU_SOUNDS[self.menu_sounds % MENU_SOUNDS.len()].0)),
-                row(Id::GpuMenus, Toggle(self.gpu_menus), "4K menus (experimental)", "The graphics chip draws the menus, sharp on a 4K TV. Turn it off if something looks wrong", none()),
-            ],
-            2 => alloc::vec![
-                row(Id::Info, Info, "Home layout", "Large hero with poster rows", String::from("Modern")),
-                row(Id::Info, Info, "Poster card size", "Width and height at 1080p", String::from("126 x 189 dp")),
-            ],
-            3 => {
-                let mut rows = alloc::vec![
-                row(Id::Sort, Choice, "Default stream sort", "Order of the source list", String::from(self.sort_order.label())),
-                row(Id::PreferDv, Toggle(self.settings_prefer_dv), "Prefer Dolby Vision", "List Dolby Vision sources first", none()),
-                row(Id::Hdr, Choice, "Picture output", if self.settings_hdr != self.hdr_started { "Restart Nuvio to finish the change" } else if self.settings_hdr { "For a TV without HDR choose SDR only. HDR films are then converted" } else { "HDR films are converted. If the TV stays in HDR, set HDR on the PS5 to On When Supported" }, String::from(if self.settings_hdr { "HDR" } else { "SDR only" })),
-                row(Id::HdrPeak, Choice, "TV brightness", "Fits bright scenes to what your TV can show, per scene with Dolby Vision. Auto leaves it to the TV", match HDR_PEAKS[self.hdr_peak % HDR_PEAKS.len()] {
-                    0 => String::from("Auto"),
-                    n => format!("{} nits", n),
-                }),
-                row(Id::SourceRange, Choice, "Sources to show", "The list still shows everything when nothing fits", String::from(SOURCE_RANGES[self.source_range % SOURCE_RANGES.len()])),
-                row(Id::SourceText, Toggle(self.source_text), "Add-on's own source text", "Shows sources the way the add-on writes them, with flags for sound and subtitles", none()),
-                row(Id::AutoplayNext, Toggle(self.settings_autoplay), "Autoplay next episode", "Start the next episode when one ends", none()),
-                row(Id::SkipIntro, Toggle(self.settings_skip), "Skip Intro", "A button to skip intros, recaps and credits. Asks introdb.app by title", none()),
-                row(Id::NextSource, Toggle(self.settings_next_source), "Try the next source", "Tries up to four more when a source does not start", none()),
-                row(Id::StartLast, Toggle(self.settings_start_last), "Start the last source", "Play goes on with the source used last. Circle stops it", none()),
-                row(Id::PreviewsAhead, Toggle(self.previews_ahead), "Load previews ahead", "Scrubbing previews are ready sooner. Downloads 100 MB to 1 GB more per film", none()),
-                row(Id::AudioLang, Choice, "Preferred audio language", "Used when the file has a matching track", lang(self.settings_audio_lang, "File default")),
-                row(Id::AudioOutput, Choice, "Sound output", AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].1, String::from(AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].0)),
-                row(Id::AudioDelay, Slider, "Receiver delay", "Raise it when the sound comes later than the picture. Not used for stereo", format!("{} ms", self.audio_delay * AUDIO_DELAY_STEP_MS)),
-                row(Id::SubLang, Choice, "Preferred subtitle language", "Turns on matching subtitles when playback starts", lang(self.settings_sub_lang, "Off")),
-                ];
-                if self.settings_hdr != self.hdr_started {
-                    let at = rows.iter().position(|r| r.id == Id::Hdr).map_or(0, |i| i + 1);
-                    rows.insert(at, row(Id::Restart, Action, "Restart Nuvio", "Nuvio closes and opens again by itself", none()));
+            Cat::Profiles if self.account_signed_in => alloc::vec![
+                    row(Id::SwitchProfile, Action, "Switch profile", "Each profile has its own add-ons and Continue Watching", if self.account_profile_name.is_empty() { String::from("Not chosen") } else { self.account_profile_name.clone() }),
+                ],
+            Cat::Profiles => Vec::new(),
+            Cat::Appearance => alloc::vec![
+                    row(Id::Theme, Choice, "App Theme", "Accent and surface palette for the whole app", String::from(self.theme.label())),
+                    row(Id::Amoled, Toggle(self.oled_true_black), "AMOLED black", "Use pure #000000 surfaces", none()),
+                    row(Id::MenuSounds, Choice, "Menu sounds", "Short sounds when you move, select or go back. Never during a video", String::from(MENU_SOUNDS[self.menu_sounds % MENU_SOUNDS.len()].0)),
+                ],
+            Cat::Layout => alloc::vec![
+                    row(Id::Info, Info, "Home layout", "Large hero with poster rows", String::from("Modern")),
+                    row(Id::Info, Info, "Poster card size", "Width and height at 1080p", String::from("126 x 189 dp")),
+                    row(Id::MenuSize, Choice, "Menu size", "Text, posters and buttons in the menus", String::from(MENU_SIZES[self.menu_size % MENU_SIZES.len()].0)),
+                    row(Id::SourceText, Toggle(self.source_text), "Add-on's own source text", "Shows sources the way the add-on writes them, with flags for sound and subtitles", none()),
+                ],
+            Cat::ContentDiscovery => alloc::vec![
+                    row(Id::OpenAddons, Action, "Add-ons", "Manage Stremio add-ons and catalogs", none()),
+                    row(Id::OpenFiles, Action, "USB drive", "Play films from a drive in exFAT or FAT32 format", none()),
+                ],
+            Cat::Playback => {
+                let mut rows = Vec::new();
+                for part in Section::ALL {
+                    let open = self.section_open(part);
+                    let summary = if open { String::new() } else { self.section_summary(part) };
+                    rows.push(row(Id::Section(part), Header(open), part.title(), "", summary));
+                    if open {
+                        rows.extend(self.section_rows(part));
+                    }
                 }
                 rows
             }
-            4 => alloc::vec![
-                row(Id::Connections, Slider, "Parallel connections", "For web and TorBox links. Raise it if you see buffering on fast internet", format!("{}", self.net_conns)),
-                row(Id::BufferSize, Slider, "Playback buffer", "Video kept in memory. Bigger helps large 4K files", format!("{} MB", self.buffer_mb())),
-                row(Id::StartBuffer, Slider, "Buffer before playing", "Fills up first, then starts. Long waits need a bigger buffer", match self.start_buffer_sec() {
-                    0 => String::from("Off"),
-                    n => format!("{} s", n),
-                }),
-                row(Id::ResetNetwork, Action, "Reset to default", "6 connections, 32 MB, no wait", none()),
-                row(Id::Info, Info, "Streaming service", "Local proxy that downloads links", String::from(if self.streambuf_ok { "Running" } else { "Not running" })),
-                row(Id::Info, Info, "Usenet connections", "Set in the Usenet service", format!("{}", self.usenet_health.conns)),
-            ],
-            5 => alloc::vec![
-                row(Id::TorBox, Action, "TorBox", "Play cached torrent sources from your add-ons", String::from(if self.debrid_connected { "Connected" } else { "Not connected" })),
-                row(Id::ResolveLinks, Toggle(self.debrid_resolve), "Resolve playable links", "Ask TorBox for a link when a source needs it. May add the item to TorBox", none()),
-                row(Id::OpenUsenet, Action, "Usenet streaming", "Provider, indexers and connection test", none()),
-                row(Id::OpenFiles, Action, "USB drive", "Play films from a drive in exFAT or FAT32 format", none()),
-                row(Id::OpenAddons, Action, "Add-ons", "Manage Stremio add-ons and catalogs", none()),
-            ],
-            6 => alloc::vec![
-                row(Id::Info, Info, "Image cache", "Posters and backdrops, cleaned automatically", String::from("Automatic")),
-                row(Id::Info, Info, "Diagnostics", "App and player log", String::from("/data/nuvio-rs/nuvio-rs.log")),
-            ],
-            _ => alloc::vec![
+            Cat::Integrations => alloc::vec![
+                    row(Id::TorBox, Action, "TorBox", "Play cached torrent sources from your add-ons", String::from(if self.debrid_connected { "Connected" } else { "Not connected" })),
+                    row(Id::ResolveLinks, Toggle(self.debrid_resolve), "Resolve playable links", "Ask TorBox for a link when a source needs it. May add the item to TorBox", none()),
+                    row(Id::OpenUsenet, Action, "Usenet streaming", "Provider, indexers and connection test", none()),
+                ],
+            Cat::Advanced => alloc::vec![
+                    row(Id::MenuSharp, Toggle(self.menu_sharp), "Sharper menus", "Clearer text and edges on a 4K TV", none()),
+                    row(Id::GpuMenus, Toggle(self.gpu_menus), "4K menus (experimental)", "The graphics chip draws the menus, sharp on a 4K TV. Turn it off if something looks wrong", none()),
+                    row(Id::Info, Info, "Image cache", "Posters and backdrops, cleaned automatically", String::from("Automatic")),
+                    row(Id::Info, Info, "Diagnostics", "App and player log", String::from("/data/nuvio-rs/nuvio-rs.log")),
+                ],
+            Cat::About => alloc::vec![
                 row(Id::Info, Info, "Version", if self.newer_version().is_some() { "An update is available. Install it from the banner on Home" } else { "Native PS5 client" }, format!("v{}", VERSION)),
                 row(Id::UpdateNotice, Toggle(self.update_on), "Tell me about updates", "Asks GitHub for the newest version once a day. Sends nothing about you", none()),
                 row(Id::Info, Info, "Report a problem", "Send your firmware and /data/nuvio-rs/nuvio-rs.log, no other files", String::from("github.com/mutexfs/nuvio-rs-ps5")),
@@ -3562,6 +3612,108 @@ impl AppState {
                 row(Id::Info, Info, "Renderer", "Inter font and GPU video output", String::from("1080p UI, 4K HDR player")),
             ],
         }
+    }
+
+    fn section_rows(&self, part: Section) -> Vec<SettingRow> {
+        use SettingId as Id;
+        use SettingKind::*;
+        let row = |id, kind, title, subtitle, value| SettingRow { id, kind, title, subtitle, value };
+        let none = String::new;
+        let lang = |idx: usize, unset: &str| {
+            String::from(if idx == 0 { unset } else { LANGUAGES[(idx - 1) % LANGUAGES.len()].0 })
+        };
+        match part {
+            Section::StreamSelection => alloc::vec![
+                    row(Id::Sort, Choice, "Default stream sort", "Order of the source list", String::from(self.sort_order.label())),
+                    row(Id::SourceRange, Choice, "Sources to show", "The list still shows everything when nothing fits", String::from(SOURCE_RANGES[self.source_range % SOURCE_RANGES.len()])),
+                    row(Id::PreferDv, Toggle(self.settings_prefer_dv), "Prefer Dolby Vision", "List Dolby Vision sources first", none()),
+                    row(Id::StartLast, Toggle(self.settings_start_last), "Start the last source", "Play goes on with the source used last. Circle stops it", none()),
+                    row(Id::NextSource, Toggle(self.settings_next_source), "Try the next source", "Tries up to four more when a source does not start", none()),
+                ],
+            Section::UpNext => alloc::vec![
+                    row(Id::AutoplayNext, Toggle(self.settings_autoplay), "Autoplay next episode", "Start the next episode when one ends", none()),
+                ],
+            Section::SkipSegments => alloc::vec![
+                    row(Id::SkipIntro, Toggle(self.settings_skip), "Skip Intro", "A button to skip intros, recaps and credits. Asks introdb.app by title", none()),
+                ],
+            Section::PlayerInterface => alloc::vec![
+                    row(Id::PlayerSize, Choice, "Player size", "Title, times and buttons during a video", String::from(PLAYER_SIZES[self.player_size % PLAYER_SIZES.len()].0)),
+                    row(Id::PreviewsAhead, Toggle(self.previews_ahead), "Load previews ahead", "Scrubbing previews are ready sooner. Downloads 100 MB to 1 GB more per film", none()),
+                ],
+            Section::Audio => alloc::vec![
+                    row(Id::AudioLang, Choice, "Preferred audio language", "Used when the file has a matching track", lang(self.settings_audio_lang, "File default")),
+                    row(Id::AudioOutput, Choice, "Sound output", AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].1, String::from(AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].0)),
+                    row(Id::AudioDelay, Slider, "Receiver delay", "Raise it when the sound comes later than the picture. Not used for stereo", format!("{} ms", self.audio_delay * AUDIO_DELAY_STEP_MS)),
+                ],
+            Section::Subtitles => alloc::vec![
+                    row(Id::SubLang, Choice, "Preferred subtitle language", "Turns on matching subtitles when playback starts", lang(self.settings_sub_lang, "Off")),
+                    row(Id::SubSize, Slider, "Subtitle size", "100% is the normal size of Nuvio on Android TV", self.sub_preset.label()),
+                    row(Id::SubFont, Choice, "Subtitle font", "Your own: put .ttf or .otf files in a folder named fonts on a USB drive", if self.sub_font.is_empty() { String::from("Nuvio") } else { String::from(self.sub_font.rsplit_once('.').map_or(self.sub_font.as_str(), |f| f.0)) }),
+                    row(Id::SubColor, Choice, "Subtitle text color", "Netflix default is white", String::from(SUBTITLE_COLOR_LABELS[self.sub_color_idx % SUBTITLE_COLOR_LABELS.len()])),
+                    row(Id::SubBox, Slider, "Subtitle background", "A dark box behind the text. 100% lets nothing shine through", crate::subtitles::box_label(self.sub_style.box_percent())),
+                    row(Id::SubShadow, Toggle(self.sub_style.shadow_offset_px > 0), "Subtitle drop shadow", "Soft dark shadow behind subtitle text", none()),
+                ],
+            Section::Video => {
+                let mut rows = alloc::vec![
+                    row(Id::Hdr, Choice, "Picture output", if self.settings_hdr != self.hdr_started { "Restart Nuvio to finish the change" } else if self.settings_hdr { "For a TV without HDR choose SDR only. HDR films are then converted" } else { "HDR films are converted. If the TV stays in HDR, set HDR on the PS5 to On When Supported" }, String::from(if self.settings_hdr { "HDR" } else { "SDR only" })),
+                    row(Id::HdrPeak, Choice, "TV brightness", "Fits bright scenes to what your TV can show, per scene with Dolby Vision. Auto leaves it to the TV", match HDR_PEAKS[self.hdr_peak % HDR_PEAKS.len()] {
+                    0 => String::from("Auto"),
+                    n => format!("{} nits", n),
+                }),
+                ];
+                if self.settings_hdr != self.hdr_started {
+                    rows.insert(1, row(Id::Restart, Action, "Restart Nuvio", "Nuvio closes and opens again by itself", none()));
+                }
+                rows
+            }
+            Section::BufferNetwork => alloc::vec![
+                    row(Id::Connections, Slider, "Parallel connections", "For web and TorBox links. Raise it if you see buffering on fast internet", format!("{}", self.net_conns)),
+                    row(Id::BufferSize, Slider, "Playback buffer", "Video kept in memory. Bigger helps large 4K files", format!("{} MB", self.buffer_mb())),
+                    row(Id::StartBuffer, Slider, "Buffer before playing", "Fills up first, then starts. Long waits need a bigger buffer", match self.start_buffer_sec() {
+                    0 => String::from("Off"),
+                    n => format!("{} s", n),
+                }),
+                    row(Id::ResetNetwork, Action, "Reset to default", "6 connections, 32 MB, no wait", none()),
+                    row(Id::Info, Info, "Streaming service", "Local proxy that downloads links", String::from(if self.streambuf_ok { "Running" } else { "Not running" })),
+                    row(Id::Info, Info, "Usenet connections", "Set in the Usenet service", format!("{}", self.usenet_health.conns)),
+                ],
+        }
+    }
+
+    /// The main values of a closed section.
+    fn section_summary(&self, part: Section) -> String {
+        let rows = self.section_rows(part);
+        let value = |id: SettingId| rows.iter().find(|r| r.id == id).map_or("", |r| r.value.as_str());
+        let on = |on: bool| if on { "On" } else { "Off" };
+        match part {
+            Section::StreamSelection => format!("{}  \u{b7}  {}", value(SettingId::Sort), value(SettingId::SourceRange)),
+            Section::UpNext => format!("Autoplay next episode: {}", on(self.settings_autoplay)),
+            Section::SkipSegments => format!("Skip Intro: {}", on(self.settings_skip)),
+            Section::PlayerInterface => format!("Player size: {}  \u{b7}  Previews ahead: {}", value(SettingId::PlayerSize), on(self.previews_ahead)),
+            Section::Audio => format!("{}  \u{b7}  {}", value(SettingId::AudioLang), value(SettingId::AudioOutput)),
+            Section::Subtitles => format!("{}  \u{b7}  {}", value(SettingId::SubLang), value(SettingId::SubSize)),
+            Section::Video if self.settings_hdr != self.hdr_started => String::from("Restart Nuvio to finish the change"),
+            Section::Video => format!("{}  \u{b7}  Brightness: {}", value(SettingId::Hdr), value(SettingId::HdrPeak)),
+            Section::BufferNetwork => format!("{} connections  \u{b7}  {} buffer", value(SettingId::Connections), value(SettingId::BufferSize)),
+        }
+    }
+
+    /// Goes to the tab of a setting, opens its section and puts the focus on it.
+    #[allow(dead_code)] // for the tests
+    pub fn open_setting(&mut self, id: SettingId) -> bool {
+        let (category, open) = (self.settings_category, self.settings_open);
+        for c in self.settings_categories() {
+            self.settings_category = c;
+            for part in core::iter::once(None).chain(Section::ALL.iter().copied().map(Some)) {
+                self.settings_open = open | part.map_or(0, |p| 1 << p as u16);
+                if let Some(at) = self.settings_rows().iter().position(|r| r.id == id) {
+                    self.settings_focus = at;
+                    return true;
+                }
+            }
+        }
+        (self.settings_category, self.settings_open) = (category, open);
+        false
     }
 
     pub fn focused_setting(&self) -> Option<SettingRow> {
@@ -3625,9 +3777,11 @@ impl AppState {
                 self.settings_focus = (self.settings_focus + 1).min(max);
             }
             NavKey::PrevPage | NavKey::NextPage => {
-                let n = SETTINGS_CATEGORIES.len();
+                let tabs = self.settings_categories();
+                let n = tabs.len();
                 let step = if key == NavKey::NextPage { 1 } else { n - 1 };
-                self.settings_category = (self.settings_category + step) % n;
+                let at = tabs.iter().position(|&c| c == self.settings_category).unwrap_or(0);
+                self.settings_category = tabs[(at + step) % n];
                 self.settings_focus = 0;
             }
             NavKey::Select | NavKey::Right => {
@@ -3723,6 +3877,10 @@ impl AppState {
             }
             SettingId::OpenAddons => {
                 self.focus_screen(Screen::Addons);
+                return AppAction::None;
+            }
+            SettingId::Section(part) => {
+                self.settings_open ^= 1 << part as u16;
                 return AppAction::None;
             }
             SettingId::SubSize | SettingId::SubBox | SettingId::AudioDelay | SettingId::Connections | SettingId::BufferSize | SettingId::StartBuffer | SettingId::Info => {

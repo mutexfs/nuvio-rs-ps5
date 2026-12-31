@@ -1509,7 +1509,8 @@ fn test_live_sources() {
     // The switch for the picture brings a button to restart, and takes it away again.
     {
         let mut hs = AppState::new();
-        hs.settings_category = 3;
+        hs.settings_category = app::SettingsCategory::Playback;
+        hs.settings_open |= 1 << app::Section::Video as u16;
         let has = |hs: &AppState| hs.settings_rows().iter().position(|r| r.id == app::SettingId::Restart);
         assert!(has(&hs).is_none());
         hs.settings_hdr = !hs.settings_hdr;
@@ -1702,9 +1703,10 @@ fn run_tests() {
     assert_eq!(st.sidebar_idx + 1, app::SidebarItem::ALL.len());
     st.handle_key(NavKey::Select);
     assert_eq!(st.screen, Screen::Settings);
-    // Usenet and films on a drive are opened from Integrations, and lead back to their row.
+    // Usenet and films on a drive are opened from Settings, and lead back to their row.
     let row = |st: &AppState, id: app::SettingId| st.settings_rows().iter().position(|r| r.id == id).unwrap();
     for _ in 0..5 { st.handle_key(NavKey::NextPage); }
+    assert_eq!(st.settings_category, app::SettingsCategory::Integrations);
     st.settings_focus = row(&st, app::SettingId::OpenUsenet);
     st.handle_key(NavKey::Select);
     assert_eq!(st.screen, Screen::UsenetSetup);
@@ -1716,15 +1718,17 @@ fn run_tests() {
     assert_eq!(st.handle_key(NavKey::Select), AppAction::ProbeUsenet);
     st.handle_key(NavKey::Back);
     assert!(st.screen == Screen::Settings && !st.sidebar_focused && st.settings_focus == row(&st, app::SettingId::OpenUsenet));
-    st.handle_key(NavKey::Down); // USB drive
+    st.handle_key(NavKey::PrevPage);
+    st.handle_key(NavKey::PrevPage);
+    st.settings_focus = row(&st, app::SettingId::OpenFiles);
     st.handle_key(NavKey::Select);
     assert_eq!(st.screen, Screen::Files);
     test_files(&mut st);
     st.handle_key(NavKey::Back);
     assert!(st.screen == Screen::Settings && st.settings_focus == row(&st, app::SettingId::OpenFiles));
-    for _ in 0..5 { st.handle_key(NavKey::PrevPage); }
-    assert_eq!(st.settings_category, 0);
-    st.handle_key(NavKey::NextPage); // Account -> Appearance
+    for _ in 0..3 { st.handle_key(NavKey::PrevPage); }
+    assert_eq!(st.settings_category, app::SettingsCategory::Account);
+    st.handle_key(NavKey::NextPage); // Account -> Appearance (no Profiles tab when signed out)
     // Row 0: App Theme cycle.
     assert_eq!(st.handle_key(NavKey::Select), AppAction::None);
     assert_eq!(st.theme, theme::ThemeId::Ocean);
@@ -1732,7 +1736,7 @@ fn run_tests() {
     st.settings_focus = 1;
     st.handle_key(NavKey::Select);
     assert!(st.oled_true_black);
-    st.settings_focus = row(&st, app::SettingId::SubBox);
+    assert!(st.open_setting(app::SettingId::SubBox));
     st.handle_key(NavKey::Select);
     assert_eq!(st.sub_style.bg_box_opacity, 0);
     for _ in 0..12 { st.handle_key(NavKey::Right); }
@@ -1764,7 +1768,7 @@ fn run_tests() {
     st.settings_focus = row(&st, app::SettingId::SubShadow);
     st.handle_key(NavKey::Select);
     assert_eq!(st.sub_style.shadow_offset_px, 0);
-    st.settings_focus = 4;
+    st.settings_focus = row(&st, app::SettingId::SubSize);
     st.handle_key(NavKey::Right);
     assert_eq!((st.sub_preset.0, st.sub_style.font_size_1080p), (110, 52));
     for (old, want) in [("SMALL (40PX)", Some(80)), ("MEDIUM (48PX)", Some(100)), ("LARGE (56PX)", Some(120)), ("150%", Some(150)), ("900%", None), ("%", None), ("", None)] {
@@ -1773,7 +1777,8 @@ fn run_tests() {
     assert_eq!((subtitles::SubtitleSize(200).step(true).0, subtitles::SubtitleSize(50).step(false).0), (200, 50));
     // Settings category rail switches with L1/R1; Discover load-more action.
     st.handle_key(NavKey::NextPage);
-    assert_eq!(st.settings_category, 2);
+    assert_eq!(st.settings_category, app::SettingsCategory::Integrations);
+    test_settings_tabs();
     test_feeds();
     test_account();
 
@@ -1873,28 +1878,26 @@ fn run_tests() {
     // 8. Settings: sliders clamp, values survive a save/load, bad files are ignored.
     let mut st = AppState::new();
     st.screen = Screen::Settings;
-    st.settings_category = 4;
+    assert!(st.open_setting(app::SettingId::Connections));
     for _ in 0..20 { st.handle_key(NavKey::Right); }
     assert_eq!(st.net_conns, app::MAX_CONNS);
     for _ in 0..20 { st.handle_key(NavKey::Left); }
     assert_eq!(st.net_conns, 1);
     assert!(!st.sidebar_focused);
-    st.settings_focus = 1;
+    assert!(st.open_setting(app::SettingId::BufferSize));
     for _ in 0..9 { st.handle_key(NavKey::Right); }
     assert_eq!(st.buffer_mb(), 128);
-    st.settings_focus = 2;
+    assert!(st.open_setting(app::SettingId::StartBuffer));
     st.handle_key(NavKey::Right);
     st.handle_key(NavKey::Right);
     assert_eq!(st.start_buffer_sec(), 5);
-    st.settings_category = 1;
-    st.settings_focus = 0;
+    assert!(st.open_setting(app::SettingId::Theme));
     st.handle_key(NavKey::Select);
-    st.settings_focus = 7;
+    assert!(st.open_setting(app::SettingId::SubShadow));
     st.handle_key(NavKey::Select);
     assert!(st.settings_dirty);
     st.settings_sub_lang = 1;
-    st.settings_category = 3;
-    st.settings_focus = st.settings_rows().iter().position(|r| r.id == app::SettingId::AudioOutput).unwrap();
+    assert!(st.open_setting(app::SettingId::AudioOutput));
     for _ in 0..3 { st.handle_key(NavKey::Select); }
     st.settings_focus += 1;
     for _ in 0..30 { st.handle_key(NavKey::Right); }
@@ -2414,15 +2417,15 @@ fn render_previews() {
     state.whats_new = false;
     state.update_latest.clear();
 
-    // Settings (Horizon tabs + Appearance with live Netflix-style subtitle preview).
+    // Settings: Appearance, then the subtitle rows with their live preview.
     state.screen = Screen::Settings;
-    state.settings_category = 1;
+    state.settings_category = app::SettingsCategory::Appearance;
     state.settings_focus = 1;
     state.status_line.clear();
     gfx::render_app(&mut fb, &state, &mut images);
     save_png("/work/previews/settings.png", &fb);
     println!("rendered /work/previews/settings.png");
-    state.settings_focus = state.settings_rows().iter().position(|r| r.title == "Subtitle size").unwrap();
+    assert!(state.open_setting(app::SettingId::SubSize));
     let plain = state.sub_style;
     for size in [100, 200] {
         state.sub_style = plain.with_preset(subtitles::SubtitleSize(size));
@@ -2449,19 +2452,7 @@ fn render_previews() {
     save_png("/work/previews/settings_subtitles_own_font.png", &fb);
     assert!(font::set_own(Vec::new()) && wide("Subtitles") == normal);
     state.sub_style = plain;
-    for (cat, focus, name) in [
-        (0usize, 0usize, "account"),
-        (3, 0, "playback"),
-        (3, 4, "playback_end"),
-        (4, 1, "network"),
-        (5, 0, "integrations"),
-        (7, 0, "about"),
-    ] {
-        state.settings_category = cat;
-        state.settings_focus = focus;
-        gfx::render_app(&mut fb, &state, &mut images);
-        save_png(&format!("/work/previews/settings_{}.png", name), &fb);
-    }
+    settings_pictures(&mut fb, &mut state, &mut images);
     state.debrid_dialog = true;
     state.debrid_message = String::from("Waiting for approval...");
     state.debrid_auth = Some(debrid::DeviceAuth {
@@ -2808,4 +2799,111 @@ fn main() {
     render_previews();
     gpu_soft::test_pictures(prepare_state());
     println!("ALL PREVIEWS RENDERED");
+}
+
+/// Every tab and section of Settings: nothing lost, sections open and close.
+fn test_settings_tabs() {
+    use app::{Section, SettingId as Id, SettingKind, SettingsCategory as Cat};
+    let all_open = |signed: bool| {
+        let mut st = AppState::new();
+        st.screen = Screen::Settings;
+        (st.account_signed_in, st.share, st.settings_open) = (signed, true, u16::MAX);
+        st.settings_hdr = !st.hdr_started;
+        let mut titles = Vec::new();
+        for c in st.settings_categories() {
+            st.settings_category = c;
+            let rows = st.settings_rows();
+            assert!(!rows.is_empty(), "{}", c.label());
+            titles.extend(rows.iter().filter(|r| !matches!(r.kind, SettingKind::Header(_))).map(|r| r.title));
+        }
+        titles.sort_unstable();
+        titles
+    };
+    // Every row of 0.15.0 before the new tabs, each exactly once.
+    let mut before = vec![
+        "Nuvio account", "Sync now", "Switch profile", "Sync changes to your account", "Synced add-ons",
+        "App Theme", "AMOLED black", "Menu size", "Player size", "Subtitle size", "Subtitle font", "Subtitle text color", "Subtitle background", "Subtitle drop shadow", "Sharper menus", "Menu sounds", "4K menus (experimental)",
+        "Home layout", "Poster card size",
+        "Default stream sort", "Prefer Dolby Vision", "Picture output", "Restart Nuvio", "TV brightness", "Sources to show", "Add-on's own source text", "Autoplay next episode", "Skip Intro", "Try the next source", "Start the last source", "Load previews ahead", "Preferred audio language", "Sound output", "Receiver delay", "Preferred subtitle language",
+        "Parallel connections", "Playback buffer", "Buffer before playing", "Reset to default", "Streaming service", "Usenet connections",
+        "TorBox", "Resolve playable links", "Usenet streaming", "USB drive", "Add-ons",
+        "Image cache", "Diagnostics",
+        "Version", "Tell me about updates", "Report a problem", "Title ID", "Renderer",
+    ];
+    before.sort_unstable();
+    assert_eq!(all_open(true), before);
+    assert_eq!(all_open(false).len(), before.len() - 4);
+    let mut st = AppState::new();
+    st.screen = Screen::Settings;
+    let names = |st: &AppState| st.settings_categories().iter().map(|c| c.label()).collect::<Vec<_>>();
+    assert_eq!(names(&st), ["Account", "Appearance", "Layout", "Content & Discovery", "Playback", "Integrations", "Advanced", "About"]);
+    st.account_signed_in = true;
+    assert_eq!(names(&st)[1], "Profiles");
+    // Playback starts with the first section open; Cross on a heading opens and closes, the focus stays.
+    st.settings_category = Cat::Playback;
+    let headers = |st: &AppState| st.settings_rows().iter().filter_map(|r| if let SettingKind::Header(open) = r.kind { Some(open) } else { None }).collect::<Vec<_>>();
+    assert_eq!(headers(&st), [true, false, false, false, false, false, false, false]);
+    assert_eq!(st.settings_rows().len(), 8 + 5);
+    st.handle_key(NavKey::Select);
+    assert_eq!((st.settings_rows().len(), st.settings_focus), (8, 0));
+    assert!(st.settings_rows().iter().all(|r| !r.value.is_empty()) && !st.settings_dirty);
+    st.handle_key(NavKey::Down);
+    st.handle_key(NavKey::Select);
+    assert!(st.section_open(Section::UpNext) && st.focused_setting().unwrap().id == Id::Section(Section::UpNext));
+    st.handle_key(NavKey::Down);
+    st.handle_key(NavKey::Select);
+    assert!(st.settings_autoplay && st.settings_dirty);
+    // Circle still opens the menu, L1 and R1 go round the tabs.
+    st.handle_key(NavKey::Back);
+    assert!(st.sidebar_focused);
+    st.sidebar_focused = false;
+    for _ in 0..names(&st).len() { st.handle_key(NavKey::NextPage); }
+    assert_eq!(st.settings_category, Cat::Playback);
+    // Signed out while on Profiles: back on Account.
+    st.settings_category = Cat::Profiles;
+    st.account_signed_in = false;
+    st.focus_screen(Screen::Settings);
+    assert_eq!(st.settings_category, Cat::Account);
+}
+
+/// A picture of every tab, of Playback closed and open, and of the tabs scrolled.
+fn settings_pictures(fb: &mut Vec<u32>, state: &mut AppState, images: &mut ImageStore) {
+    use app::{Section, SettingId as Id, SettingsCategory as Cat};
+    let keep = (state.account_signed_in, state.account_email.clone(), state.account_profile_name.clone(), state.settings_open);
+    state.account_signed_in = true;
+    state.account_email = String::from("viewer@example.com");
+    state.account_profile_name = String::from("Living room");
+    state.status_line.clear();
+    let mut shot = |state: &AppState, name: &str| {
+        gfx::render_app(fb, state, images);
+        save_png(&format!("/work/previews/settings_{}.png", name), fb);
+    };
+    for c in state.settings_categories() {
+        state.settings_category = c;
+        state.settings_focus = 0;
+        state.settings_open = 1 << Section::StreamSelection as u16;
+        let name = c.label().to_ascii_lowercase().replace(" & ", "_");
+        shot(state, &name);
+    }
+    state.settings_category = Cat::Playback;
+    state.settings_open = 0;
+    shot(state, "playback_closed");
+    state.settings_focus = 7;
+    shot(state, "playback_closed_end");
+    state.settings_focus = 4;
+    state.handle_key(NavKey::Select);
+    shot(state, "playback_audio_open");
+    state.settings_open = u16::MAX;
+    for (id, name) in [(Id::Section(Section::Video), "playback_video_heading"), (Id::SubBox, "playback_subtitle_row"), (Id::Info, "playback_end")] {
+        assert!(id == Id::Info || state.open_setting(id));
+        if id == Id::Info {
+            state.settings_focus = state.settings_rows().len() - 1;
+        }
+        shot(state, name);
+    }
+    state.account_signed_in = false;
+    state.settings_category = Cat::Account;
+    state.settings_focus = 0;
+    shot(state, "signed_out");
+    (state.account_signed_in, state.account_email, state.account_profile_name, state.settings_open) = keep;
 }

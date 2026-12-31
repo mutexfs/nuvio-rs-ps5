@@ -5111,7 +5111,201 @@ fn draw_toast(fb: &mut [u32], msg: &str, p: &Palette) {
     text_center(fb, lw() / 2, y + dp(10.0), &msg, FS_BODY_M, p.text_primary, WEIGHT_MEDIUM);
 }
 
+/// The icons of the tabs and of the Playback sections.
+fn settings_icon(fb: &mut [u32], icon: SettingsIcon, cx: usize, cy: usize, color: u32, bg: u32) {
+    use crate::app::{Section as S, SettingsCategory as C};
+    let (x, y) = (cx as i32, cy as i32);
+    let u = dp(1.0) as i32;
+    let bar = |fb: &mut [u32], dx: i32, dy: i32, w: i32, h: i32| {
+        fill_rounded(fb, (x + dx * u) as usize, (y + dy * u) as usize, (w * u) as usize, (h * u) as usize, dp(1.0), color);
+    };
+    let tri = |fb: &mut [u32], dx: i32, dy: i32, w: i32, h: i32| {
+        let (l, t) = (x + dx * u, y + dy * u);
+        fill_triangle(fb, l, t - h * u, l, t + h * u, l + w * u, t, color);
+    };
+    let person = |fb: &mut [u32], dx: i32| {
+        fill_circle(fb, (x + dx * u) as usize, cy - dp(4.0), dp(3.5), color);
+        fill_rounded(fb, (x + (dx - 6) * u) as usize, cy + dp(1.0), dp(12.0), dp(7.0), dp(3.5), color);
+    };
+    match icon {
+        SettingsIcon::Tab(C::Account) => person(fb, 0),
+        SettingsIcon::Tab(C::Profiles) => {
+            person(fb, -5);
+            person(fb, 5);
+        }
+        SettingsIcon::Tab(C::Appearance) => {
+            fill_circle(fb, cx, cy, dp(8.0), color);
+            for (dx, dy) in [(-4, -1), (-1, -4), (3, -3)] {
+                fill_circle(fb, (x + dx * u) as usize, (y + dy * u) as usize, dp(1.5), bg);
+            }
+            fill_circle(fb, (x + 3 * u) as usize, (y + 3 * u) as usize, dp(2.5), bg);
+        }
+        SettingsIcon::Tab(C::Layout) => {
+            for (dx, dy) in [(-7, -7), (1, -7), (-7, 1), (1, 1)] {
+                bar(fb, dx, dy, 6, 6);
+            }
+        }
+        SettingsIcon::Tab(C::ContentDiscovery) => draw_icon(fb, 1, cx, cy, dp(16.0), color),
+        SettingsIcon::Tab(C::Playback) => draw_icon(fb, 6, cx, cy, dp(16.0), color),
+        SettingsIcon::Tab(C::Integrations) => draw_icon(fb, 3, cx, cy, dp(16.0), color),
+        SettingsIcon::Tab(C::Advanced) => draw_icon(fb, 5, cx, cy, dp(16.0), color),
+        SettingsIcon::Tab(C::About) => {
+            fill_circle(fb, cx, cy, dp(8.0), color);
+            fill_circle(fb, cx, cy - dp(4.0), dp(1.5), bg);
+            fill_rounded(fb, cx - dp(1.0), cy - dp(1.0), dp(2.0), dp(6.0), dp(1.0), bg);
+        }
+        SettingsIcon::Part(S::StreamSelection) => {
+            bar(fb, -8, -6, 14, 2);
+            bar(fb, -8, -1, 8, 2);
+            bar(fb, -8, 4, 8, 2);
+            tri(fb, 2, 3, 6, 4);
+        }
+        SettingsIcon::Part(S::UpNext) => {
+            tri(fb, -7, 0, 10, 7);
+            bar(fb, 5, -7, 2, 14);
+        }
+        SettingsIcon::Part(S::SkipSegments) => {
+            tri(fb, -8, 0, 8, 6);
+            tri(fb, 0, 0, 8, 6);
+        }
+        SettingsIcon::Part(S::PlayerInterface) => {
+            stroke_rounded(fb, cx - dp(8.0), cy - dp(7.0), dp(16.0), dp(14.0), dp(2.0), 3, color);
+            bar(fb, -5, 2, 10, 2);
+        }
+        SettingsIcon::Part(S::Audio) => {
+            // A speaker and two waves.
+            bar(fb, -8, -3, 4, 6);
+            fill_triangle(fb, x - 5 * u, y, x + u, y - 7 * u, x + u, y + 7 * u, color);
+            bar(fb, 4, -3, 2, 6);
+            bar(fb, 7, -6, 2, 12);
+        }
+        SettingsIcon::Part(S::Subtitles) => draw_icon(fb, 11, cx, cy, dp(18.0), color),
+        SettingsIcon::Part(S::Video) => {
+            stroke_rounded(fb, cx - dp(9.0), cy - dp(7.0), dp(18.0), dp(12.0), dp(2.0), 3, color);
+            bar(fb, -4, 6, 8, 2);
+        }
+        SettingsIcon::Part(S::BufferNetwork) => {
+            bar(fb, -7, 2, 3, 5);
+            bar(fb, -1, -2, 3, 9);
+            bar(fb, 5, -7, 3, 14);
+        }
+    }
+}
+
+#[derive(Copy, Clone)]
+enum SettingsIcon {
+    Tab(crate::app::SettingsCategory),
+    Part(crate::app::Section),
+}
+
+/// The tabs in one row, the selected one towards the middle. Only whole tabs stand clear;
+/// where there are more, the next one always shows in part and fades out.
+fn draw_settings_tabs(fb: &mut [u32], state: &AppState, x: usize, y: usize, w: usize, h: usize, p: &Palette) {
+    let tabs = state.settings_categories();
+    let n = tabs.len();
+    let widths: Vec<i32> = tabs.iter().map(|c| (text_width_px(c.label(), FS_TITLE_S, WEIGHT_SEMIBOLD) + dp(60.0)) as i32).collect();
+    let gap = dp(8.0) as i32;
+    let peek = dp(90.0) as i32; // the least room for a tab that shows in part
+    let (left, right) = (x as i32, (x + w) as i32);
+    let sel = tabs.iter().position(|&c| c == state.settings_category).unwrap_or(0);
+    // The whole tabs: from the selected one, to the shorter side first.
+    let (mut a, mut b) = (sel, sel);
+    let (mut before, mut after) = (0, 0);
+    let fits = |a: usize, b: usize| {
+        let sum: i32 = widths[a..=b].iter().sum::<i32>() + gap * (b - a) as i32;
+        sum + peek * ((a > 0) as i32 + (b + 1 < n) as i32) <= w as i32
+    };
+    loop {
+        let to_left = a > 0 && fits(a - 1, b);
+        let to_right = b + 1 < n && fits(a, b + 1);
+        if to_right && (!to_left || after <= before) {
+            b += 1;
+            after += widths[b] + gap;
+        } else if to_left {
+            a -= 1;
+            before += widths[a] + gap;
+        } else {
+            break;
+        }
+    }
+    let sum: i32 = widths[a..=b].iter().sum::<i32>() + gap * (b - a) as i32;
+    let from = match (a > 0, b + 1 < n) {
+        (false, _) => left,
+        (true, false) => right - sum,
+        (true, true) => left + (w as i32 - sum) / 2,
+    };
+    let to = from + sum;
+    // How strong something at `at` is drawn: all of it between the whole tabs, less towards a side.
+    let strength = |at: i32| {
+        let s = if at < from && a > 0 {
+            (at - left) * 400 / (from - left).max(1)
+        } else if at > to && b + 1 < n {
+            (right - at) * 400 / (right - to).max(1)
+        } else if at < left || at > right {
+            0
+        } else {
+            255
+        };
+        s.clamp(0, 255) as u8
+    };
+    let mut start = from - widths[..a].iter().map(|&tw| tw + gap).sum::<i32>();
+    for (i, &c) in tabs.iter().enumerate() {
+        let label = c.label();
+        let tw = widths[i];
+        let tx = start;
+        start += tw + gap;
+        if tx + tw <= left || tx >= right {
+            continue;
+        }
+        let selected = state.settings_category == c;
+        let ink = if selected { p.text_primary } else { p.text_secondary };
+        let weight = if selected { WEIGHT_SEMIBOLD } else { WEIGHT_MEDIUM };
+        if selected {
+            fill_rounded_alpha(fb, tx as usize, y, tw as usize, h, h / 2, p.secondary, 46);
+        }
+        let icon_x = tx + dp(26.0) as i32;
+        let seen = strength(icon_x);
+        if seen > 30 {
+            let under = if selected { blend(p.background_elevated, p.secondary, 46) } else { p.background_elevated };
+            settings_icon(fb, SettingsIcon::Tab(c), icon_x as usize, y + h / 2, blend(p.background_elevated, ink, seen), under);
+        }
+        let text_x = tx + dp(42.0) as i32;
+        let text_y = y + h.saturating_sub(LH_TITLE_S) / 2;
+        let end = text_x + text_width_px(label, FS_TITLE_S, weight) as i32;
+        if strength(text_x) == 255 && strength(end) == 255 {
+            text(fb, text_x as usize, text_y, label, FS_TITLE_S, ink, weight);
+            continue;
+        }
+        // In the fade: letter by letter.
+        for (i, ch) in label.char_indices() {
+            let from = text_x + text_width_px(&label[..i], FS_TITLE_S, weight) as i32;
+            let letter = &label[i..i + ch.len_utf8()];
+            let seen = strength(from + text_width_px(letter, FS_TITLE_S, weight) as i32 / 2);
+            if seen > 0 && from >= 0 {
+                text(fb, from as usize, text_y, letter, FS_TITLE_S, blend(p.background_elevated, ink, seen), weight);
+            }
+        }
+    }
+}
+
+/// A section heading: icon, name, what is inside while closed, and which way it goes.
+fn draw_settings_header(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, part: crate::app::Section, summary: &str, open: bool, focused: bool, p: &Palette) {
+    settings_row_bg(fb, x, y, w, h, focused, p);
+    let cy = y + h / 2;
+    settings_icon(fb, SettingsIcon::Part(part), x + dp(28.0), cy, p.text_primary, p.background_card);
+    let title_x = x + dp(52.0);
+    text(fb, title_x, y + h.saturating_sub(LH_BODY_L) / 2, part.title(), FS_BODY_L, p.text_primary, WEIGHT_SEMIBOLD);
+    let right = x + w - dp(18.0);
+    draw_more_arrow(fb, right - dp(6.0), cy, if open { (0, 1) } else { (1, 0) }, p.text_secondary);
+    if !summary.is_empty() {
+        let room = w.saturating_sub(dp(52.0 + 80.0) + text_width_px(part.title(), FS_BODY_L, WEIGHT_SEMIBOLD));
+        let fit = truncate_fit(summary, FS_LABEL_L, WEIGHT_REGULAR, room);
+        text_right(fb, right - dp(28.0), y + h.saturating_sub(LH_LABEL_L) / 2, &fit, FS_LABEL_L, p.text_secondary, WEIGHT_REGULAR);
+    }
+}
+
 fn draw_settings(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Palette) {
+    use crate::app::SettingId;
     background_fill(fb, state, p);
     // SettingsScreen: padding start/end 32dp, top 24dp, bottom 24dp (relative to root inset box).
     let sx = ROOT_INSET + dp(32.0); // 172
@@ -5127,83 +5321,45 @@ fn draw_settings(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &
     let iw = sw - wp * 2;
     let ih = sh - wp * 2;
 
-    // Horizon top tab rail: horizontal spaced 8dp, contentPadding h 12dp v 4dp.
+    // Horizon top tab rail: spaced 8dp, padding v 4dp.
     let tab_h = LH_TITLE_S + dp(20.0); // vertical padding 10dp
-    let mut tx = ix + dp(12.0);
     let ty = iy + dp(4.0);
-    let tabs = crate::app::SETTINGS_CATEGORIES;
-    let rail_end = ix + iw;
-    let tab_w = |i: usize| text_width_px(tabs[i], FS_TITLE_S, WEIGHT_SEMIBOLD) + dp(60.0);
-    let mut first_tab = 0usize;
-    while first_tab < state.settings_category
-        && tx + (first_tab..=state.settings_category).map(|i| tab_w(i) + dp(8.0)).sum::<usize>() > rail_end
-    {
-        first_tab += 1;
-    }
-    if first_tab > 0 {
-        draw_more_arrow(fb, ix + dp(2.0), ty + tab_h / 2, (-1, 0), p.text_secondary);
-    }
-    for (i, label) in tabs.iter().enumerate().skip(first_tab) {
-        let selected = state.settings_category == i;
-        let tw = text_width_px(label, FS_TITLE_S, WEIGHT_SEMIBOLD);
-        let w = tw + dp(36.0) + dp(16.0) + dp(8.0);
-        if tx + w > rail_end {
-            draw_more_arrow(fb, rail_end + dp(8.0), ty + tab_h / 2, (1, 0), p.text_secondary);
-            break;
-        }
-        if selected {
-            fill_rounded_alpha(fb, tx, ty, w, tab_h, tab_h / 2, p.secondary, 46);
-        }
-        // Small tab icon (16dp).
-        let icon_col = if selected { p.text_primary } else { p.text_secondary };
-        let (icx, icy) = (tx + dp(18.0) + dp(8.0), ty + tab_h / 2);
-        if i == 0 {
-            fill_circle(fb, icx, icy - dp(4.0), dp(3.5), icon_col);
-            fill_rounded(fb, icx - dp(7.0), icy + dp(1.0), dp(14.0), dp(7.0), dp(3.5), icon_col);
-        } else {
-            draw_icon(fb, i % 6, icx, icy, dp(16.0), icon_col);
-        }
-        text(fb, tx + dp(18.0) + dp(16.0) + dp(8.0), ty + (tab_h.saturating_sub(LH_TITLE_S)) / 2, label, FS_TITLE_S, if selected { p.text_primary } else { p.text_secondary }, if selected { WEIGHT_SEMIBOLD } else { WEIGHT_MEDIUM });
-        tx += w + dp(8.0);
-    }
-    let content_y = ty + tab_h + dp(16.0);
-    // Detail pane max width 880dp = 1760 (full inner width here).
+    draw_settings_tabs(fb, state, ix, ty, iw, tab_h, p);
+    // Detail pane max width 880dp = 1760 (full inner width here). The tab says where you
+    // are, so there is no second heading and more rows fit.
     let pane_w = iw.min(dp(880.0));
     let pane_x = ix + (iw.saturating_sub(pane_w)) / 2;
-    let cat = state.settings_category.min(crate::app::SETTINGS_CATEGORIES.len() - 1);
-    let (title, subtitle): (&str, &str) = match cat {
-        0 => ("Account", "Your Nuvio account on this PS5"),
-        1 => ("Appearance", "Themes, colors and subtitle styling"),
-        2 => ("Layout", "Home layout, poster cards and navigation"),
-        3 => ("Playback", "Source order, autoplay, subtitles and audio"),
-        4 => ("Network", "Connections and buffering. Changes apply to the next video"),
-        5 => ("Integrations", "TorBox, Usenet, USB drive and add-ons"),
-        6 => ("Advanced", "Cache and diagnostics"),
-        _ => ("About", "Nuvio RS on PlayStation 5"),
-    };
-    // SettingsDetailHeader (ZEN/HORIZON): headlineMedium title + bodyMedium subtitle, spacing 8dp.
-    text(fb, pane_x, content_y, title, FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
-    text(fb, pane_x, content_y + LH_HEADLINE_M + dp(4.0), subtitle, FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
-    let mut ry = content_y + LH_HEADLINE_M + dp(4.0) + LH_BODY_M + dp(16.0);
-    let row_w = pane_w;
-
     let rows = state.settings_rows();
+    let focus = state.settings_focus.min(rows.len().saturating_sub(1));
 
-    // Compute row heights and scroll so the focused row stays inside the workspace card.
-    let row_hs: Vec<usize> = rows
-        .iter()
-        .map(|r| (dp(20.0) + if r.subtitle.is_empty() { LH_BODY_L } else { LH_BODY_L + 2 + LH_BODY_S }).max(dp(62.0)))
-        .collect();
-    let group_total: usize = row_hs.iter().sum::<usize>() + dp(8.0) * 2;
-    let clip_top = ry;
+    // Where each row is in the list. A heading and the rows of an open section have their own card.
+    let sections = rows.first().map_or(false, |r| matches!(r.kind, SettingKind::Header(_)));
+    let pad = if sections { dp(2.0) } else { dp(6.0) }; // all headings fit on one screen
+    let mut places: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(rows.len()); // top, height, card, indent
+    let (mut doc, mut card) = (pad, 0usize);
+    for (i, r) in rows.iter().enumerate() {
+        let header = matches!(r.kind, SettingKind::Header(_));
+        let after_header = i > 0 && matches!(rows[i - 1].kind, SettingKind::Header(_));
+        if i > 0 && (header || after_header) {
+            doc += pad * 2 + dp(3.0);
+            card += 1;
+        }
+        let h = if header { dp(40.0) } else { (dp(20.0) + if r.subtitle.is_empty() { LH_BODY_L } else { LH_BODY_L + 2 + LH_BODY_S }).max(dp(62.0)) };
+        places.push((doc, h, card, if sections && !header { dp(16.0) } else { 0 }));
+        doc += h;
+    }
+    let total = doc + pad;
+
+    let clip_top = ty + tab_h + dp(16.0);
     let mut clip_bottom = iy + ih - dp(8.0);
     // On the subtitle rows the bottom shows a line exactly as it looks in a film.
-    if !state.sidebar_focused && rows.get(state.settings_focus).map_or(false, |r| r.title.starts_with("Subtitle ") && cat == 1) {
+    let looks = [SettingId::SubSize, SettingId::SubFont, SettingId::SubColor, SettingId::SubBox, SettingId::SubShadow];
+    if !state.sidebar_focused && rows.get(focus).map_or(false, |r| looks.contains(&r.id)) {
         let box_h = 184 * 100 / zoom();
         let box_y = iy + ih - box_h;
-        fill_round_gradient(fb, pane_x, box_y, row_w, box_h, dp(16.0), 0xFF5A_7C92, 0xFF22_3442, true);
+        fill_round_gradient(fb, pane_x, box_y, pane_w, box_h, dp(16.0), 0xFF5A_7C92, 0xFF22_3442, true);
         let line = line_height_px(state.sub_style.font_size_1080p as f32);
-        let (mid_x, mid_y) = (zp(pane_x + row_w / 2), zp(box_y + box_h / 2));
+        let (mid_x, mid_y) = (zp(pane_x + pane_w / 2), zp(box_y + box_h / 2));
         let size = zoom();
         set_zoom(100);
         subtitle_lines(fb, "This is how subtitles look", &state.sub_style, mid_x, HEIGHT - mid_y - line / 2);
@@ -5211,41 +5367,62 @@ fn draw_settings(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &
         clip_bottom = box_y - dp(18.0);
     }
     let max_h = clip_bottom.saturating_sub(clip_top);
-    let focus = state.settings_focus.min(rows.len().saturating_sub(1));
-    let mut scroll = 0usize;
-    let mut focus_top = dp(8.0);
-    for h in row_hs.iter().take(focus) {
-        focus_top += *h;
-    }
-    let focus_bottom = focus_top + row_hs.get(focus).copied().unwrap_or(0) + dp(8.0);
-    if focus_bottom > max_h {
-        scroll = focus_bottom - max_h;
-    }
-    let vis_group_h = group_total.min(max_h).max(dp(32.0));
-    fill_rounded(fb, pane_x, clip_top, row_w, vis_group_h, dp(16.0), p.background_card);
-    let row_y = clip_top + dp(8.0);
-    for (i, r) in rows.iter().enumerate() {
-        let h = row_hs[i];
-        let doc_y = row_y + row_hs.iter().take(i).sum::<usize>();
-        let screen_y = doc_y.saturating_sub(scroll);
-        let focused = !state.sidebar_focused && state.settings_focus == i;
-        if screen_y >= clip_top && screen_y + h <= clip_bottom {
-            let toggle = if let SettingKind::Toggle(on) = r.kind { Some(on) } else { None };
-            let chevron = matches!(r.kind, SettingKind::Choice | SettingKind::Action);
-            if r.kind == SettingKind::Slider {
-                draw_settings_row(fb, pane_x, screen_y, row_w, r.title, r.subtitle, "", focused, None, p, false);
-                draw_settings_stepper(fb, pane_x + row_w - dp(18.0), screen_y + h / 2, &r.value, focused, p);
-            } else {
-                draw_settings_row(fb, pane_x, screen_y, row_w, r.title, r.subtitle, &r.value, focused, toggle, p, chevron);
-            }
+
+    // The focused row is always in view, with the next one. An open heading brings its rows along.
+    let mut scroll = 0;
+    if let Some(&(top, h, card, _)) = places.get(focus) {
+        let mut last = (focus + 1).min(rows.len() - 1);
+        if matches!(rows[focus].kind, SettingKind::Header(true)) {
+            last = places.iter().rposition(|r| r.2 == card + 1).unwrap_or(last);
+        }
+        let bottom = places[last].0 + places[last].1 + pad;
+        scroll = bottom.saturating_sub(max_h).min(top.saturating_sub(pad)).max((top + h + pad).saturating_sub(max_h));
+        // Start on a whole row, so no gap is left above the list.
+        if scroll > 0 {
+            scroll = places.iter().map(|r| r.0 - pad).find(|&at| at >= scroll).unwrap_or(scroll);
         }
     }
 
-    let mid_x = pane_x + row_w / 2;
+    let shown = |i: usize| {
+        let (top, h, _, _) = places[i];
+        top >= scroll + pad && top + h + pad <= scroll + max_h
+    };
+    let mut i = 0;
+    while i < rows.len() {
+        let card = places[i].2;
+        let end = i + places[i..].iter().take_while(|r| r.2 == card).count();
+        if let (Some(first), Some(last)) = ((i..end).find(|&k| shown(k)), (i..end).rfind(|&k| shown(k))) {
+            let indent = places[first].3;
+            let top = clip_top + places[first].0 - scroll - pad;
+            let height = places[last].0 + places[last].1 - places[first].0 + pad * 2;
+            fill_rounded(fb, pane_x + indent, top, pane_w - indent, height, dp(16.0), p.background_card);
+        }
+        i = end;
+    }
+    for (i, r) in rows.iter().enumerate() {
+        if !shown(i) {
+            continue;
+        }
+        let (top, h, _, indent) = places[i];
+        let (x, y, w) = (pane_x + indent, clip_top + top - scroll, pane_w - indent);
+        let focused = !state.sidebar_focused && state.settings_focus == i;
+        if let (SettingKind::Header(open), SettingId::Section(part)) = (r.kind, r.id) {
+            draw_settings_header(fb, x, y, w, h, part, &r.value, open, focused, p);
+        } else if r.kind == SettingKind::Slider {
+            draw_settings_row(fb, x, y, w, r.title, r.subtitle, "", focused, None, p, false);
+            draw_settings_stepper(fb, x + w - dp(18.0), y + h / 2, &r.value, focused, p);
+        } else {
+            let toggle = if let SettingKind::Toggle(on) = r.kind { Some(on) } else { None };
+            let chevron = matches!(r.kind, SettingKind::Choice | SettingKind::Action);
+            draw_settings_row(fb, x, y, w, r.title, r.subtitle, &r.value, focused, toggle, p, chevron);
+        }
+    }
+
+    let mid_x = pane_x + pane_w / 2;
     if scroll > 0 {
         draw_more_arrow(fb, mid_x, clip_top.saturating_sub(dp(5.0)), (0, -1), p.text_secondary);
     }
-    if group_total > scroll + max_h {
+    if total > scroll + max_h {
         draw_more_arrow(fb, mid_x, clip_bottom + dp(6.0), (0, 1), p.text_secondary);
     }
 
@@ -5610,6 +5787,7 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
                     Some(SettingKind::Slider) => items.push((&[DpadH], "Adjust")),
                     Some(SettingKind::Action) => items.push((&[Cross], "Select")),
                     Some(SettingKind::Choice | SettingKind::Toggle(_)) => items.push((&[Cross], "Change")),
+                    Some(SettingKind::Header(open)) => items.push((&[Cross], if open { "Close" } else { "Open" })),
                     _ => {}
                 }
                 items.push((&[L1, R1], "Tabs"));
