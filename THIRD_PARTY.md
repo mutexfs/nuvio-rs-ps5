@@ -12,7 +12,7 @@ Nuvio RS as a whole is GPL-3.0-or-later. These parts come from others.
 | Choice between BT.601 and BT.709, from [EVO Player pull request #359](https://github.com/sainsaji/EVO-PLAYER-PS5/pull/359) | `evo_sdr_matrix.h`, `evo_vdec_ffmpeg.c`, `pp_frame.h` and `pp_playback.h` in `pkg/evo-ref` | GPL-3.0 |
 | PS5 tile table from SDL, © 1997-2018 Sam Lantinga | `pkg/evo-ref/SDL_ps5tilemap.inc`, `src/ps5_tilemap.rs` | zlib |
 | [libwebp](https://chromium.googlesource.com/webm/libwebp), © Google | `pkg/third_party/libwebp` | BSD-3-Clause |
-| [stb_image, stb_truetype](https://github.com/nothings/stb) by Sean Barrett | `pkg/third_party` | MIT or public domain |
+| [stb_image, stb_image_write, stb_truetype](https://github.com/nothings/stb) by Sean Barrett | `pkg/third_party` | MIT or public domain |
 | [Inter](https://github.com/rsms/inter), © The Inter Project Authors | `pkg/assets/inter_*` | SIL OFL 1.1, `pkg/assets/OFL.txt` |
 | [Noto Emoji](https://github.com/googlefonts/noto-emoji), © Google; its flags come from [region-flags](https://github.com/fonttools/region-flags) | `pkg/assets/emoji.pack`, made smaller by `tools/make_emoji.py` | Apache-2.0; the flags are in the public domain |
 | [Noto Sans Arabic](https://github.com/notofonts/arabic), © 2022 The Noto Project Authors | `pkg/assets/arabic_*`, only the letters used | SIL OFL 1.1, `pkg/assets/OFL-NotoSansArabic.txt` |

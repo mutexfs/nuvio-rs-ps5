@@ -2,20 +2,29 @@
 
 ## 0.15.0
 
-- Scrubbing previews: hold Left or Right in a film and a small picture shows the scene at that place. Cross goes
-  there, Circle cancels. A short press still jumps at once. It has its own connection and never slows the film down. Not
-  for .ts and .m2ts files.
+- Scrubbing previews: hold Left or Right in a film and a row of pictures glides past. Cross goes there, Circle cancels.
+  A short press still jumps at once. Until the right picture is there, the nearest one stands in, a little darker. Film
+  and previews together never use more connections than you have set. Not for .ts and .m2ts files.
+- "Load previews ahead" in Settings, Playback, Player Interface: collects the pictures while the film plays, so that they
+  are there at once. Off unless you turn it on, because it downloads 100 MB to 1 GB more per film.
+- A Next Episode card near the end of an episode: Cross starts it. An episode that ends now leads on to the next one,
+  also with autoplay off.
+- The time and "Ends at" are at the top right of the player.
+- Settings has the same tabs as Android TV and shows when there are more. Playback is grouped in sections that open and
+  close; subtitles and network are now there.
 - Sharper menus on a 4K TV. The menus are drawn at 1080p and were simply stretched; now edges and letters stay sharp.
-  Settings, Appearance, "Sharper menus" turns it off.
+  Settings, Advanced, "Sharper menus" turns it off.
 - Someone in the cast can be opened: photo, date of birth, a short text, and their films and series, newest first.
+  Each part shows as soon as it is there.
 - Chapters: Up or Down while a film plays opens the list, when the file has chapters.
 - "Restart and update" installs a new version and opens Nuvio RS again. The same after changing the picture output.
   This works from the update after this one on.
 - Discover, Search and Library load the next titles and posters before you get to them.
 - Sources in the add-on's own words, with its symbols and flags, so that you see the languages of the sound and the
-  subtitles before you open one. Settings, Playback, "Add-on's own source text". Asked for by AwysleyE (#29).
+  subtitles before you open one. The selected source opens to show all of its text. Settings, Layout, "Add-on's own
+  source text". Asked for by AwysleyE (#29).
 - Your own font for subtitles: put .ttf or .otf files in a folder named "fonts" on a USB drive and choose one in Settings,
-  Appearance. The dark background behind subtitles goes from 10% to 100%. Asked for by ibrwo (#20).
+  Playback, Subtitles. The dark background behind subtitles goes from 10% to 100%. Asked for by ibrwo (#20).
 
 By [Andrea17982](https://github.com/Andrea17982):
 
@@ -29,7 +38,7 @@ By [Andrea17982](https://github.com/Andrea17982):
 - Sound with more than 16 bits and the colours of the picture are finer: what does not fit becomes a faint noise instead
   of steps (#1, #2).
 - The colours of a video follow its own label instead of its size (#3).
-- "4K menus (experimental)" in Settings, Appearance: the graphics chip draws the menus at the resolution of the TV. Off
+- "4K menus (experimental)" in Settings, Advanced: the graphics chip draws the menus at the resolution of the TV. Off
   unless you turn it on (#4).
 
 ## 0.14.9
