@@ -550,6 +550,14 @@ pub const SYNC_NOTICE: &str = "Changes now sync to your Nuvio account. Turn it o
 /// How often GitHub is asked for the newest version, in seconds.
 pub const UPDATE_EVERY: i64 = 24 * 3600;
 
+/// The episode after the one that plays.
+pub struct NextUp {
+    /// "S1 E2 • Title"
+    pub label: String,
+    /// Key of its picture, empty without one.
+    pub picture: String,
+}
+
 /// Unix seconds as the time on the wall.
 pub fn clock(utc: i64, zone_min: i64, day24: bool) -> String {
     let m = (utc.div_euclid(60) + zone_min).rem_euclid(1440);
@@ -1379,6 +1387,22 @@ impl AppState {
             (self.detail_season, self.detail_episode_idx) = keep;
         }
         moved && out
+    }
+
+    /// What the next episode card shows. None for films, after the last one and
+    /// while the next one is not out.
+    pub fn next_up(&mut self) -> Option<NextUp> {
+        let keep = (self.detail_season, self.detail_episode_idx);
+        let out = self.advance_episode();
+        let next = self.current_episode().filter(|_| out).map(|e| {
+            let label = if e.title.is_empty() { format!("S{} E{}", e.season, e.episode) } else { format!("S{} E{} \u{2022} {}", e.season, e.episode, e.title) };
+            (label, e.thumbnail.clone())
+        });
+        (self.detail_season, self.detail_episode_idx) = keep;
+        next.map(|(label, thumbnail)| {
+            let url = if thumbnail.is_empty() { self.current_detail_meta().map_or("", |m| m.background.as_str()) } else { thumbnail.as_str() };
+            NextUp { label, picture: crate::image::card_key(url) }
+        })
     }
 
     /// The next episode, also when it has yet to air. A new season with a date

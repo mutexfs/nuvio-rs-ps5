@@ -5990,6 +5990,61 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
     }
 }
 
+const NEXT_CARD_H: usize = 164;
+
+/// From the bottom to the card: above the open controls, else in the corner.
+fn next_card_bottom(controls: bool) -> usize {
+    if controls { OSD_H + 12 } else { 60 }
+}
+
+/// Screen pixels from the bottom that subtitles keep free while the card is up.
+pub fn next_card_clearance(controls: bool) -> usize {
+    zp(next_card_bottom(controls) + NEXT_CARD_H + 16)
+}
+
+/// PostPlayOverlay.kt: the next episode, bottom right. With the controls away it has
+/// the focus and Cross plays it; with them open Cross pauses, so Triangle does it.
+pub fn render_next_card(fb: &mut [u32], images: &ImageStore, label: &str, picture: &str, status: &str, controls: bool, p: &Palette) {
+    if fb.len() < WIDTH * HEIGHT {
+        return;
+    }
+    let (w, h, r) = (840usize.min(lw() - 104), NEXT_CARD_H, 28);
+    let (x, y) = (lw() - 52 - w, lh().saturating_sub(next_card_bottom(controls) + h));
+    ov_rounded(fb, x, y, w, h, r, 0xE319_1919);
+    if controls {
+        stroke_rounded(fb, x, y, w, h, r, 2, 0xFF3E_3E3E);
+    } else {
+        stroke_rounded(fb, x, y, w, h, r, 4, p.focus_ring);
+    }
+    // Picture, 112 x 64 dp.
+    let (ix, iy, iw, ih) = (x + 20, y + 18, 224, 128);
+    ov_rounded(fb, ix, iy, iw, ih, 18, 0xFF2A_2A2E);
+    if let Some(t) = images.get(picture) {
+        blit_cover(fb, t, ix, iy, iw, ih, 18, 0);
+    }
+    // The pill on the right: play, and the button for it.
+    let pad = if controls { Pad::Triangle } else { Pad::Cross };
+    let tw = text_width_px("Play", 24.0, WEIGHT_MEDIUM);
+    let gw = pad_glyph_w(pad);
+    let (pw, ph) = (20 + 22 + 6 + tw + 14 + gw + 20, 56);
+    let (px, cy) = (x + w - 20 - pw, y + h / 2);
+    stroke_rounded(fb, px, cy - ph / 2, pw, ph, ph / 2, 2, 0xFF47_4747);
+    fill_triangle(fb, (px + 22) as i32, cy as i32 - 10, (px + 39) as i32, cy as i32, (px + 22) as i32, cy as i32 + 10, C_WHITE);
+    draw_text_weight(fb, px + 48, cap_top(cy, 24.0), "Play", 24.0, C_WHITE, WEIGHT_MEDIUM);
+    draw_pad_glyph(fb, pad, px + 48 + tw + 14, cy);
+    let tx = ix + iw + 20;
+    let room = px.saturating_sub(tx + 16);
+    let lines = if status.is_empty() { 2 } else { 3 };
+    let mut ty = cy - if lines == 2 { 32 } else { 48 };
+    draw_text_weight(fb, tx, ty, "Next Episode", 22.0, 0xCCFF_FFFF, WEIGHT_MEDIUM);
+    ty += 32;
+    draw_text_weight(fb, tx, ty, &fit_text(label, 28.0, WEIGHT_SEMIBOLD, room), 28.0, C_WHITE, WEIGHT_SEMIBOLD);
+    ty += 40;
+    if !status.is_empty() {
+        draw_text_weight(fb, tx, ty, &fit_text(status, 22.0, WEIGHT_REGULAR, room), 22.0, 0xC7FF_FFFF, WEIGHT_REGULAR);
+    }
+}
+
 /// SkipIntroButton: bottom left, with the time it has left as a line below.
 /// `cross`: Cross skips. With the controls open Cross pauses, so Triangle does it.
 pub fn render_skip_button(fb: &mut [u32], label: &str, left: Option<f32>, cross: bool, p: &Palette) {

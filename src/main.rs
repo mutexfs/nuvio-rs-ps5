@@ -1958,6 +1958,10 @@ struct PlayPrefs {
     sub_links: Vec<(String, String)>,
     /// Folder and name of a film on a drive.
     file: Option<(String, String)>,
+    /// The episode after this one, when it is out.
+    next: Option<app::NextUp>,
+    /// It starts by itself.
+    auto_next: bool,
 }
 
 /// What is worth keeping about a running video.
@@ -2011,6 +2015,8 @@ struct PlayResult {
     /// Shown to the user; empty when they stopped it themselves.
     error: String,
     ended: bool,
+    /// The next episode was chosen, or its countdown ran out.
+    next: bool,
     pos_ms: i64,
     dur_ms: i64,
     keep: TrackKeep,
@@ -2449,7 +2455,18 @@ unsafe fn run_playback_loop(
     let mut osd_was_on = false;
     let mut last_pass = nuvio_now_ms();
 
+    // The next episode card: put away with Circle, and the time until it starts.
+    const NEXT_COUNT_MS: i64 = 3000;
+    let mut card_on = false;
+    let mut card_dismissed = false;
+    let mut card_left = NEXT_COUNT_MS;
+    // Seen before that time: only then may it start by itself, not when picked up near the end.
+    let mut card_armed = false;
+    let mut card_picture = false;
+    let early = if prefs.auto_next { 0 } else { extras::EARLY_MS };
+
     let mut ended = false;
+    let mut go_next = false;
     let mut error = String::new();
     // The loading screen stays until the first picture (and the start buffer) is there.
     let mut loading = true;
@@ -2627,16 +2644,56 @@ unsafe fn run_playback_loop(
         }
 
         // A part that can be skipped: the button counts down while the controls are away.
-        let part = extras::active(&skips, pos_ms).map(|i| skips[i]).filter(|_| scrub.is_none());
+        let part = extras::active_early(&skips, pos_ms, early).map(|i| skips[i]).filter(|_| scrub.is_none());
         if part.map(|s| s.part) != skip_part.map(|s| s.part) {
             skip_left = SKIP_SHOW_MS;
         }
         if part.is_some() && !osd_was_on && !track_menu && chapter_menu.is_none() && !paused {
             skip_left -= now - last_pass;
         }
+        let passed = now - last_pass;
         last_pass = now;
         skip_part = part;
-        let skip_now = part.is_some() && !track_menu && chapter_menu.is_none() && (skip_left > 0 || osd_was_on);
+
+        // The next episode card. It stands where the ending would be skipped to the same place.
+        let due = prefs.next.is_some() && extras::next_card_due(&skips, pos_ms, dur_ms, prefs.auto_next);
+        if !due {
+            card_left = NEXT_COUNT_MS;
+            card_armed |= st & PLAYER_SEEKING == 0 && dur_ms > 0;
+        }
+        let card_now = due && !card_dismissed && !track_menu && chapter_menu.is_none() && scrub.is_none();
+        dirty |= card_now != card_on;
+        card_on = card_now;
+        let mut pressed = pressed;
+        if let Some(n) = prefs.next.as_ref().filter(|_| card_on) {
+            images.ensure(&n.picture);
+            images.pump();
+            if images.is_cached(&n.picture) != card_picture {
+                card_picture = !card_picture;
+                dirty = true;
+            }
+            if prefs.auto_next && card_armed && !paused && st & (PLAYER_SEEKING | PLAYER_STALLED) == 0 {
+                let second = (card_left + 999) / 1000;
+                card_left -= passed;
+                dirty |= (card_left + 999) / 1000 != second;
+            }
+            // With the controls open Cross pauses, as with the skip button.
+            let button = if osd_was_on { ps5_io::BTN_TRIANGLE } else { ps5_io::BTN_CROSS | ps5_io::BTN_TRIANGLE };
+            if pressed & button != 0 || card_left <= 0 {
+                log_bytes(fd, format!("[nuvio-rs] next episode at {} s, {}", pos_ms / 1000, if pressed & button != 0 { "chosen" } else { "countdown" }).as_bytes());
+                ended = true;
+                go_next = true;
+                break;
+            }
+            // A stuck video is still left at once.
+            if pressed & ps5_io::BTN_CIRCLE != 0 && !(wait_since != 0 && now - wait_since > STUCK_MS) {
+                card_dismissed = true;
+                card_on = false;
+                dirty = true;
+                pressed &= !ps5_io::BTN_CIRCLE;
+            }
+        }
+        let skip_now = part.is_some() && !card_on && !track_menu && chapter_menu.is_none() && (skip_left > 0 || osd_was_on);
         if skip_now != skip_shown || (skip_now && !osd_was_on && now - skip_drawn > 200) {
             skip_shown = skip_now;
             skip_drawn = now;
@@ -2645,6 +2702,12 @@ unsafe fn run_playback_loop(
         let mut skipped = false;
         if let Some(s) = part.filter(|_| skip_now) {
             let button = if osd_was_on { ps5_io::BTN_TRIANGLE } else { ps5_io::BTN_CROSS | ps5_io::BTN_TRIANGLE };
+            if pressed & button != 0 && prefs.next.is_some() && extras::ends_the_file(&s, dur_ms) {
+                // Nothing is left to watch: finished, not parked on the last second.
+                log_bytes(fd, format!("[nuvio-rs] ending skipped at {} s: episode finished", pos_ms / 1000).as_bytes());
+                ended = true;
+                break;
+            }
             if pressed & button != 0 {
                 nuvio_player_seek_to(s.end_ms);
                 pos_ms = s.end_ms;
@@ -2993,7 +3056,7 @@ unsafe fn run_playback_loop(
             log_bytes(fd, format!("[nuvio-rs] sound output: {} delay={} ms", tracks_panel.value(Control::Output), tracks_panel.receiver_ms).as_bytes());
         }
         osd_was_on = osd_on;
-        let show = track_menu || osd_on || !subtitle.is_empty() || sub_image || skip_shown;
+        let show = track_menu || osd_on || !subtitle.is_empty() || sub_image || skip_shown || card_on;
         if show != was_shown || (was_shown && !osd_on && shown_sec >= 0) {
             was_shown = show;
             if !osd_on {
@@ -3043,7 +3106,7 @@ unsafe fn run_playback_loop(
                     duration_text: dur_text.as_str(),
                     osd_visible: osd_on,
                     // The picture is where the subtitle would be.
-                    subtitle_text: if look_state >= 0 || row.on() { "" } else { subtitle.as_str() },
+                    subtitle_text: if look_state >= 0 || row.on() || card_on { "" } else { subtitle.as_str() },
                     sub_style: &sub_style,
                     audio_label: audio_label.as_str(),
                     sub_label: sub_label.as_str(),
@@ -3059,8 +3122,16 @@ unsafe fn run_playback_loop(
                     let left = if osd_on { None } else { Some(skip_left as f32 / SKIP_SHOW_MS as f32) };
                     gfx::render_skip_button(osd_fb, extras::label(&s, &skips), left, !osd_on, &prefs.palette);
                 }
+                if let Some(n) = prefs.next.as_ref().filter(|_| card_on) {
+                    let status = if prefs.auto_next && card_armed { format!("Playing in {}s", (card_left + 999) / 1000) } else { String::new() };
+                    gfx::render_next_card(osd_fb, images, &n.label, &n.picture, &status, osd_on, &prefs.palette);
+                    if !subtitle.is_empty() {
+                        gfx::render_subtitle(osd_fb, &subtitle, &sub_style, gfx::next_card_clearance(osd_on));
+                    }
+                }
                 if sub_image && !waiting && look_state < 0 && !row.on() && chapter_menu.is_none() {
-                    nuvio_player_subtitle_image_draw(osd_fb.as_mut_ptr(), gfx::WIDTH as c_int, gfx::HEIGHT as c_int, if osd_on { gfx::osd_top() as c_int } else { gfx::HEIGHT as c_int });
+                    let floor = if card_on { gfx::HEIGHT - gfx::next_card_clearance(osd_on) } else if osd_on { gfx::osd_top() } else { gfx::HEIGHT };
+                    nuvio_player_subtitle_image_draw(osd_fb.as_mut_ptr(), gfx::WIDTH as c_int, gfx::HEIGHT as c_int, floor as c_int);
                 }
                 if let Some(at) = chapter_menu {
                     gfx::render_chapters(osd_fb, &chapters, pos_ms, dur_ms, at, &prefs.palette);
@@ -3114,7 +3185,7 @@ unsafe fn run_playback_loop(
     if loading {
         pos_ms = 0;
     }
-    PlayResult { status: format!("STOPPED {}", title), error, ended, pos_ms, dur_ms, keep, sound, look }
+    PlayResult { status: format!("STOPPED {}", title), error, ended, next: go_next, pos_ms, dur_ms, keep, sound, look }
 }
 
 // ---------------------------------------------------------------------------
@@ -3278,6 +3349,8 @@ fn run_interactive_ui(
                                 title: None,
                                 sub_links: Vec::new(),
                                 file: None,
+                                next: None,
+                                auto_next: false,
                             };
                             let mut screen = gfx::LoadingScreen::new(None);
                             let r = run_playback_loop(fd, pad_handle, user_id, &url, "Self-test", "", &mut prev_btns, &prefs, &mut linear_fb, &mut images, &mut screen, &mut |_| {});
@@ -3521,6 +3594,9 @@ fn run_interactive_ui(
                                     sub_ms: if (&old.source, &old.release, old.size_mb) == (&c.source, &c.release, c.size_mb) { old.keep.sub_ms } else { 0 },
                                     ..old.keep
                                 });
+                                state.now = unix_now();
+                                // Films, trailers and files from a drive have none.
+                                let next_up = if is_trailer || file_from.is_some() { None } else { state.next_up() };
                                 let prefs = PlayPrefs {
                                     look: state.subtitle_look(),
                                     palette: theme::Palette::for_theme(state.theme, state.oled_true_black),
@@ -3546,6 +3622,8 @@ fn run_interactive_ui(
                                         Vec::new()
                                     },
                                     file: file_from.filter(|_| !is_trailer).and_then(|_| state.files.items.get(state.files.idx).map(|f| (state.files.path.clone(), f.name.clone()))),
+                                    next: next_up,
+                                    auto_next: state.settings_autoplay && !robot::leads(),
                                 };
                                 let r = run_playback_loop(
                                     fd,
@@ -3598,7 +3676,7 @@ fn run_interactive_ui(
                                 prev_btns = u32::MAX;
                                 held_dir = None;
                                 hold_ticks = 0;
-                                if r.ended && file_from.is_none() && !robot::leads() && state.settings_autoplay && state.advance_episode() {
+                                if (r.next || r.ended && state.settings_autoplay && !robot::leads()) && file_from.is_none() && state.advance_episode() {
                                     let load = state.start_streams();
                                     let _ = handle_action(fd, state, store, dcfg, acc, feeds, load);
                                     // Go on as soon as the same source has the next episode.
@@ -3631,6 +3709,11 @@ fn run_interactive_ui(
                                         .find(|&i| state.streams[i].name == source)
                                         .or_else(|| list.first().copied())
                                         .map(AppAction::PlayStream);
+                                } else if r.ended && prefs.next.is_some() && !robot::leads() && state.advance_episode() {
+                                    // Without autoplay the next episode's sources open, as on Android TV.
+                                    let load = state.start_streams();
+                                    let _ = handle_action(fd, state, store, dcfg, acc, feeds, load);
+                                    quiet = false;
                                 }
                                 // The list was never seen, so it is not where to go back to.
                                 if quiet && next.is_none() && r.error.is_empty() {

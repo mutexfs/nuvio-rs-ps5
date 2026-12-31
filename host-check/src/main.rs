@@ -2450,6 +2450,25 @@ fn render_previews() {
         gfx::render_skip_button(&mut fb, "Skip Intro", Some(0.6), true, &p);
         save_png("/work/previews/skip.png", &fb);
     }
+    // The next episode card: alone in the corner, and above the open controls.
+    {
+        let p = theme::Palette::for_theme(state.theme, state.oled_true_black);
+        let picture = image::Texture::new(320, 180, (0..320 * 180).map(|i| 0xFF00_0000 | ((i % 320 * 255 / 320) << 16) | ((i / 320 * 255 / 180) << 8) | 0x60).collect());
+        images.insert("test:next", picture);
+        let style = subtitles::SubtitleStyle::netflix_default();
+        for (name, zoom, controls, status) in [("alone", 100, false, ""), ("countdown", 100, false, "Playing in 3s"), ("controls", 100, true, ""), ("large", 150, true, "Playing in 2s")] {
+            gfx::set_zoom(zoom);
+            gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
+            if controls {
+                gfx::render_player_overlay(&mut fb, &gfx::PlayerOsd { subtitle_text: "", ..osd });
+            }
+            gfx::render_next_card(&mut fb, &images, "S1 E2 \u{2022} Mother of Invention and a very long title that goes on and on", "test:next", status, controls, &p);
+            gfx::render_subtitle(&mut fb, "Subtitles stay above the card\nwhile it is up.", &style, gfx::next_card_clearance(controls));
+            save_png(&format!("/work/previews/next_{}.png", name), &fb);
+        }
+        gfx::set_zoom(state.player_zoom());
+        gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
+    }
     println!("rendered /work/previews/player_osd.png");
     {
         let keep = state.screen;

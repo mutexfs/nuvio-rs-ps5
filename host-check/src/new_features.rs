@@ -5,6 +5,7 @@ use crate::{account, addons, extras, files, models, panel, share, streams, subti
 pub fn run() {
     subtitle_files();
     skip_parts();
+    next_episode();
     sharing();
     trailers();
     episode_lengths();
@@ -81,6 +82,56 @@ fn skip_parts() {
     let people = br#"[{"person":{"name":"Ann Other","image":{"medium":"x"}}},{"person":{"name":"ann lee","image":{"medium":"y"}}}]"#;
     assert_eq!((parse_people(people, "Ann Lee").map(|p| p.photo), parse_people(people, "Ann")), (Some(String::from("y")), None));
     println!("PASS files: parts to skip and cast");
+}
+
+fn next_episode() {
+    use extras::*;
+    let s = |part, a: i64, b: i64| Skip { part, start_ms: a, end_ms: b };
+    // 44 minutes: 99% is at 2 613 600 ms.
+    let (dur, at99) = (2_640_000, 2_613_600);
+    let first = |list: &[Skip], dur: i64, auto: bool| (0..=dur).step_by(100).find(|&p| next_card_due(list, p, dur, auto));
+    // No ending known.
+    assert_eq!((first(&[], dur, true), first(&[], dur, false)), (Some(at99), Some(at99 - EARLY_MS)));
+    // The ending runs to the end of the file: at its start, a bit earlier when nothing plays by itself.
+    let end = [s(Part::Intro, 10_000, 70_000), s(Part::Ending, 2_500_000, dur)];
+    assert_eq!((first(&end, dur, true), first(&end, dur, false)), (Some(2_500_000), Some(2_495_000)));
+    // A preview follows: at 99%, when the ending is over.
+    let preview = [s(Part::Ending, 2_400_000, 2_500_000)];
+    assert_eq!((first(&preview, dur, true), first(&preview, dur, false)), (Some(at99), Some(at99 - EARLY_MS)));
+    // Something short follows: it plays on at the end by itself, else there is still a card.
+    let short = [s(Part::Ending, 2_500_000, dur - 15_000)];
+    assert_eq!((first(&short, dur, true), first(&short, dur, false)), (None, Some(at99 - EARLY_MS)));
+    // Very short episodes, nonsense lists and no length.
+    assert_eq!((first(&[], 8_000, false), first(&[], 8_000, true)), (Some(4_000), Some(8_000)));
+    assert_eq!(first(&[s(Part::Ending, 0, dur)], dur, true), Some(dur / 2));
+    assert!(!next_card_due(&end, 0, 0, false) && !next_card_due(&end, dur + 2_000, dur, false));
+    // The skip button comes as early as the card, and only for the ending.
+    assert_eq!((active_early(&end, 2_495_000, EARLY_MS), active_early(&end, 2_494_999, EARLY_MS), active_early(&end, 2_495_000, 0), active_early(&end, 9_000, EARLY_MS)), (Some(1), None, None, None));
+    assert!(ends_the_file(&end[1], dur) && !ends_the_file(&short[0], dur) && !ends_the_file(&end[0], dur) && !ends_the_file(&end[1], 0));
+
+    // What the card shows.
+    let mut st = AppState::new();
+    st.now = 1_798_000_000; // 2026-12-23
+    let show = st.metas.iter().position(|m| m.media_type == models::MediaType::Series && m.episodes.len() > 2).unwrap();
+    let mut one = st.metas[show].episodes[0].clone();
+    (one.season, one.episode, one.released) = (1, 1, "2026-01-01".into());
+    let mut two = one.clone();
+    (two.episode, two.title, two.thumbnail) = (2, "Trouble".into(), "https://p/2.jpg".into());
+    let mut three = one.clone();
+    (three.episode, three.title, three.released) = (3, String::new(), "2027-03-01".into());
+    st.metas[show].episodes = vec![one, two, three];
+    st.select_detail(show);
+    (st.detail_season, st.detail_episode_idx) = (1, 0);
+    let n = st.next_up().unwrap();
+    assert_eq!((n.label.as_str(), n.picture.ends_with("https://p/2.jpg"), st.detail_episode_idx), ("S1 E2 \u{2022} Trouble", true, 0));
+    st.detail_episode_idx = 1;
+    assert!(st.next_up().is_none() && st.detail_episode_idx == 1); // not out yet
+    st.detail_episode_idx = 2;
+    assert!(st.next_up().is_none()); // the last one
+    let film = st.metas.iter().position(|m| m.media_type == models::MediaType::Movie).unwrap();
+    st.select_detail(film);
+    assert!(st.next_up().is_none());
+    println!("PASS next episode card");
 }
 
 fn sharing() {

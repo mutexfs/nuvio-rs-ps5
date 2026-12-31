@@ -91,6 +91,47 @@ pub fn active(list: &[Skip], pos_ms: i64) -> Option<usize> {
     list.iter().position(|s| s.part != Part::PostCredits && pos_ms >= s.start_ms && pos_ms < s.end_ms - 1000)
 }
 
+// ---------------------------------------------------------------------------
+// Next episode (PlayerNextEpisodeRules.kt)
+// ---------------------------------------------------------------------------
+
+/// How much before Android TV the ending is offered, while nothing plays on its own.
+pub const EARLY_MS: i64 = 5_000;
+/// More than this after the ending is a scene or a preview.
+const AFTER_MS: i64 = 5_000;
+
+/// Like `active`, with the ending offered `early` ms before it starts.
+pub fn active_early(list: &[Skip], pos_ms: i64, early: i64) -> Option<usize> {
+    active(list, pos_ms).or_else(|| list.iter().position(|s| s.part == Part::Ending && pos_ms >= s.start_ms - early && pos_ms < s.start_ms))
+}
+
+/// Nothing but the last moments follows this ending: skipping it finishes the episode.
+pub fn ends_the_file(s: &Skip, dur_ms: i64) -> bool {
+    s.part == Part::Ending && dur_ms > 0 && dur_ms - s.end_ms <= AFTER_MS
+}
+
+/// Is it time for the next episode card? Where the ending starts, else at 99%
+/// (Android TV's setting as it comes). `auto`: the next episode starts by itself.
+pub fn next_card_due(skips: &[Skip], pos_ms: i64, dur_ms: i64, auto: bool) -> bool {
+    // Half the video at least, whatever the lists online say.
+    if dur_ms <= 0 || pos_ms > dur_ms + 1_000 || pos_ms < dur_ms / 2 {
+        return false;
+    }
+    let at = pos_ms + if auto { 0 } else { EARLY_MS };
+    let threshold = dur_ms - dur_ms / 100;
+    let endings = || skips.iter().filter(|s| s.part == Part::Ending);
+    let (first, last) = match (endings().map(|s| s.start_ms).min(), endings().map(|s| s.end_ms).max()) {
+        (Some(a), Some(b)) => (a, b),
+        _ => return at >= threshold,
+    };
+    let after = dur_ms - last;
+    // Something short follows: Android TV then lets it run and plays on at the end.
+    if auto && after > AFTER_MS && after < dur_ms - threshold {
+        return false;
+    }
+    if after > AFTER_MS.min(dur_ms - threshold) { at >= threshold } else { at >= first }
+}
+
 fn segment(v: &Value, key: &str, part: Part) -> Option<Skip> {
     let s = v.get(key)?;
     let ms = |sec: &str, ms: &str| {
