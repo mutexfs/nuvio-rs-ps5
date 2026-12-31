@@ -12,8 +12,8 @@
 - The time and "Ends at" are at the top right of the player.
 - The controls of the player take less room: one line with the times and the buttons that cannot be guessed. Format labels
   moved to a new Info screen (Options button): source, file, video, sound and subtitles.
-- Playback stats, one line at the top left while a video plays: pictures per second, dropped, bitrate, network, buffer and
-  stalls. Off until you turn it on, in Info or in Settings, Playback, Player Interface.
+- Playback stats, one line at the top left while a video plays: dropped pictures, bitrate, network and
+  buffer. Off until you turn it on, in Info or in Settings, Playback, Player Interface.
 - A place or chapter chosen while paused plays at once.
 - Home: every row keeps its own place, as on Android TV. Going right in one no longer moves the others.
 - Discover and Library: Right stops at the edge of the grid instead of going on in the next line.

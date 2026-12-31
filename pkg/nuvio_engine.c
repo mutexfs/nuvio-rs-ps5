@@ -991,7 +991,7 @@ static volatile int     g_audio_clock_valid = 0;
 static int              g_drop_streak = 0;
 static int              g_dropped = 0;
 /* Since the app started, for the line of measurements. */
-static int              g_shown_all = 0, g_dropped_all = 0, g_stalls_all = 0;
+static int              g_dropped_all = 0;
 
 /* Handshake slot between video decode thread (producer) and main GPU thread (consumer).
  * Keeps borrowed pp_frame decoder memory alive until evo_agc_blit_yuv() finishes. */
@@ -2527,7 +2527,6 @@ static int refill_wait(void) {
     if (!g_refill) {
         if (ms >= 300 || full || now < g_bs_hold_until_us) return 0;
         g_refill = 1;
-        g_stalls_all++;
         g_refill_since_us = now;
         char b[96];
         snprintf(b, sizeof(b), "[engine] ran out of data: waiting for %d ms", g_refill_ms);
@@ -2881,16 +2880,14 @@ void nuvio_player_get_hud(char *buf, int cap) {
 /* The same order as Stats in src/info.rs. */
 typedef struct {
     int64_t net_bytes, file_bytes;
-    int32_t shown, dropped, stalls, buffer_ms, full, kbps, fps_milli, width, height, bits, dv_profile, hdr_file, hdr_out, hardware;
+    int32_t dropped, buffer_ms, full, kbps, fps_milli, width, height, bits, dv_profile, hdr_file, hdr_out, hardware;
 } NuvioStats;
 
 void nuvio_player_stats(NuvioStats *o) {
     memset(o, 0, sizeof(*o));
     o->net_bytes = g_net_bytes;
     o->file_bytes = g_http.content_len;
-    o->shown = g_shown_all;
     o->dropped = g_dropped_all;
-    o->stalls = g_stalls_all;
     int full = 0;
     o->buffer_ms = nuvio_player_buffered_ms(&full);
     o->full = full;
@@ -3130,7 +3127,7 @@ int nuvio_player_present_tick(const uint32_t *osd_argb, int osd_w, int osd_h, in
         if (frm.dovi) { g_last_dovi = g_ready_dovi; g_last_frame.dovi = &g_last_dovi; }
         g_last_valid = 1;
     }
-    if (!preview) { g_presented_serial = g_ready_serial; g_shown_all++; }
+    if (!preview) g_presented_serial = g_ready_serial;
     g_last_present_us = now_us();
 
     if (!preview && fpts != INT64_MIN && fpts >= 0) {

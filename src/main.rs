@@ -3065,7 +3065,7 @@ unsafe fn run_playback_loop(
         if now - hud_at > 1000 {
             hud_at = now;
             nuvio_player_stats(&mut stats);
-            meter.step(&stats, now, paused);
+            meter.step(&stats, now);
             dirty |= stats_line || info_open;
             nuvio_player_get_hud(hud_buf.as_mut_ptr() as *mut c_char, hud_buf.len() as c_int);
             let first = hud.is_empty();

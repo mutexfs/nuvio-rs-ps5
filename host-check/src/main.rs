@@ -2555,16 +2555,16 @@ fn render_previews() {
     {
         // The info screen, and the line with measurements.
         let mut meter = info::Meter::default();
-        let start = info::Stats { net_bytes: 5_000_000, file_bytes: 92_464_000_000, shown: 700, dropped: 4, stalls: 1, buffer_ms: 9000, full: 0, kbps: 61_480, fps_milli: 23_976, width: 3840, height: 2160, bits: 10, dv_profile: 7, hdr_file: 16, hdr_out: 1, hardware: 1 };
-        meter.step(&start, 1000, false);
-        meter.step(&info::Stats { net_bytes: 5_000_000 + 14_750_000, shown: 724, buffer_ms: 41_200, ..start }, 2000, false);
+        let start = info::Stats { net_bytes: 5_000_000, file_bytes: 92_464_000_000, dropped: 4, buffer_ms: 9000, full: 0, kbps: 61_480, fps_milli: 23_976, width: 3840, height: 2160, bits: 10, dv_profile: 7, hdr_file: 16, hdr_out: 1, hardware: 1 };
+        meter.step(&start, 1000);
+        meter.step(&info::Stats { net_bytes: 5_000_000 + 14_750_000, buffer_ms: 41_200, ..start }, 2000);
         let words = |m: &info::Meter| m.line(false).iter().map(|i| format!("{} {}{}", i.label, i.value, if i.bad { "!" } else { "" })).collect::<Vec<_>>().join(" | ");
-        assert_eq!(words(&meter), "FPS 24.0 | DROPPED 0 | BITRATE 61.4 Mb/s | NET 118 Mb/s | BUFFER 41 s | STALLS 0");
+        assert_eq!(words(&meter), "DROPPED 0 | BITRATE 61.4 Mb/s | NET 118 Mb/s | BUFFER 41 s");
         let line = meter.line(false);
         gfx::render_stats(&mut fb, &line);
         save_png("/work/previews/player_osd_stats.png", &fb);
-        meter.step(&info::Stats { net_bytes: 5_000_000 + 14_750_000, shown: 740, dropped: 6, stalls: 2, buffer_ms: 1200, kbps: 0, ..start }, 3000, false);
-        assert_eq!(words(&meter), "FPS 16.0 | DROPPED 2! | NET 78.6 Mb/s | BUFFER 1 s! | STALLS 1!");
+        meter.step(&info::Stats { net_bytes: 5_000_000 + 14_750_000, dropped: 6, buffer_ms: 1200, kbps: 0, ..start }, 3000);
+        assert_eq!(words(&meter), "DROPPED 2! | NET 78.6 Mb/s | BUFFER 1 s!");
         let source = info::Source { addon: "TORRENTIO".into(), file: "Dune.2021.2160p.BluRay.REMUX.HEVC.DTS-HD.MA.TrueHD.7.1.Atmos-FGT.mkv".into(), drive: false };
         let audio = info::Track { format: "Dolby TrueHD 7.1 + Atmos".into(), language: "English".into(), name: String::new(), khz: 48 };
         let sub = info::Track { format: "PGS".into(), language: "English".into(), name: "SDH".into(), khz: 0 };

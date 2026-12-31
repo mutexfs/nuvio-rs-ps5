@@ -11,9 +11,7 @@ use alloc::vec::Vec;
 pub struct Stats {
     pub net_bytes: i64,
     pub file_bytes: i64,
-    pub shown: i32,
     pub dropped: i32,
-    pub stalls: i32,
     pub buffer_ms: i32,
     /// Nothing more fits, or the file has ended.
     pub full: i32,
@@ -65,20 +63,16 @@ pub struct Meter {
     from: Option<Stats>,
     last: Stats,
     at: i64,
-    fps: i64,
     net: i64,
     dropped_at: i64,
-    paused: bool,
 }
 
 impl Meter {
-    pub fn step(&mut self, s: &Stats, now: i64, paused: bool) {
+    pub fn step(&mut self, s: &Stats, now: i64) {
         if self.from.is_none() {
             self.from = Some(*s);
         } else {
             let ms = (now - self.at).max(1);
-            // Tenths of a picture per second.
-            self.fps = (s.shown - self.last.shown) as i64 * 10_000 / ms;
             let net = (s.net_bytes - self.last.net_bytes).max(0) * 8 / ms;
             // It comes in blocks: a little smoother.
             self.net = if self.net == 0 { net } else { (self.net * 2 + net) / 3 };
@@ -88,7 +82,6 @@ impl Meter {
         }
         self.last = *s;
         self.at = now;
-        self.paused = paused;
     }
 
     /// Only what tells a slow source from a slow player.
@@ -96,16 +89,13 @@ impl Meter {
         let from = self.from.unwrap_or_default();
         let s = &self.last;
         let dropped = s.dropped - from.dropped;
-        let stalls = s.stalls - from.stalls;
         let mut out = Vec::new();
-        out.push(item("FPS", if self.paused { String::from("paused") } else { format!("{}.{}", self.fps / 10, self.fps % 10) }));
         out.push(Item { label: "DROPPED", value: format!("{}", dropped), bad: self.dropped_at > 0 && self.at - self.dropped_at < 5000 });
         if s.kbps > 0 {
             out.push(item("BITRATE", rate(s.kbps as i64)));
         }
         out.push(item(if drive { "DRIVE" } else { "NET" }, rate(self.net)));
         out.push(Item { label: "BUFFER", value: format!("{} s", s.buffer_ms / 1000), bad: s.full == 0 && s.buffer_ms < 5000 });
-        out.push(Item { label: "STALLS", value: format!("{}", stalls), bad: stalls > 0 });
         out
     }
 }
