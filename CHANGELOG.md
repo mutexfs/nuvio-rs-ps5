@@ -2,8 +2,8 @@
 
 ## 0.15.0
 
-- Scrubbing previews: hold Left or Right in a film and a row of pictures glides past. Cross goes there, Circle cancels.
-  A short press still jumps at once. Until the right picture is there, the nearest one stands in, a little darker. Film
+- Scrubbing previews: Left or Right in a film opens a row of pictures, ten seconds apart. L1 and R1 go a minute, holding
+  glides faster and faster, Cross goes there, Circle cancels. Until the right picture is there, the nearest one stands in, a little darker. Film
   and previews together never use more connections than you have set. Not for .ts and .m2ts files.
 - "Load previews ahead" in Settings, Playback, Player Interface: collects the pictures while the film plays, so that they
   are there at once. Off unless you turn it on, because it downloads 100 MB to 1 GB more per film.
@@ -13,6 +13,7 @@
 - Settings has the same tabs as Android TV and shows when there are more. Playback is grouped in sections that open and
   close; subtitles and network are now there. Add-ons moved from the menu on the left to Settings, Content & Discovery.
 - Sources: L1 and R1 switch the tabs, Triangle changes the order, and the order it is in now stands above the list.
+- TrueHD: after a jump the sound no longer falls back to stereo. The player says in plain words how the sound is sent.
 - Add-ons: the box at the top installs one. Before, it was only a picture and the real one was below the list.
 - Sharper menus on a 4K TV. The menus are drawn at 1080p and were simply stretched; now edges and letters stay sharp.
   Settings, Advanced, "Sharper menus" turns it off.

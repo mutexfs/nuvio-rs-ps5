@@ -2880,8 +2880,8 @@ unsafe fn run_playback_loop(
                 menu_hold = Hold::new();
                 menu_hold.step(if pressed & ps5_io::BTN_UP != 0 { 1 } else { 2 }, now);
             }
-            // Left / Right and L1 / R1 move a marker; the jump happens once, when
-            // the buttons have been still for a moment.
+            // Left / Right and L1 / R1 open the row of pictures, and Cross goes there. A film
+            // without pictures has a marker, and jumps when the buttons have been still for a moment.
             let dir = if held & ps5_io::BTN_LEFT != 0 || pd.left_stick_x < 40 {
                 -1
             } else if held & ps5_io::BTN_RIGHT != 0 || pd.left_stick_x > 215 {
@@ -2905,7 +2905,7 @@ unsafe fn run_playback_loop(
                     10
                 };
                 let long = dir.abs() == 2;
-                if ms > 0 && !row.on() && row_ok != 0 && dur_ms > 10_000 && nuvio_preview_find(0, &mut 0) >= 0 {
+                if !row.on() && row_ok != 0 && dur_ms > 10_000 && nuvio_preview_find(0, &mut 0) >= 0 {
                     if row_ok < 0 {
                         row_ok = nuvio_row_init();
                     }
@@ -2921,17 +2921,16 @@ unsafe fn run_playback_loop(
                 }
                 if row.on() {
                     if ms == 0 {
-                        row.tap(dir, if long { 60_000 } else { 10_000 });
+                        row.tap(dir, if long { 6 } else { 1 });
                     } else {
-                        let (step, tiles) = scrub::pace(ms, long, turbo);
-                        row.hold(dir, step, tiles);
+                        row.hold(dir, scrub::pace(ms, long || turbo));
                     }
                 }
                 let mut to = (scrub.unwrap_or(pos_ms) + dir.signum() as i64 * sec * 1000).max(0);
                 if dur_ms > 0 {
                     to = to.min((dur_ms - 5000).max(0));
                 }
-                scrub_waits = ms > 0 || scrub_waits && scrub.is_some();
+                scrub_waits = ms > 0 || row.on() || scrub_waits && scrub.is_some();
                 scrub = Some(to);
                 scrub_at = now;
                 dirty = true;
@@ -3097,7 +3096,11 @@ unsafe fn run_playback_loop(
                 let mut audio_label = name_of(audio_sel).map(audio_track_name).unwrap_or_default();
                 let passed = cstr_to_str(nuvio_player_audio_output());
                 if !passed.is_empty() {
-                    audio_label.push_str(&format!(" \u{2192} {}", passed));
+                    audio_label.push_str(&match passed.strip_suffix(" (converted)") {
+                        Some(to) => format!(", sent as {}", to),
+                        None if passed.ends_with("PCM") => format!(", sent as {}", passed),
+                        None => String::from(", sent untouched"),
+                    });
                 }
                 let sub_label = match outside.get((sub_sel - extras::OUTSIDE).max(0) as usize) {
                     Some(o) if sub_sel >= extras::OUTSIDE => join_dot(app::language_name(&o.lang), &fit_owned(&o.title, 40)),

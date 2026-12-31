@@ -6295,7 +6295,7 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
         if !osd.list_open {
             draw_prompts(fb, left, bottom - 44, &[
                 (&[Pad::Cross], if osd.scrubbing { "Go here" } else if osd.paused { "Resume" } else { "Pause" }),
-                (&[Pad::DpadH], "Seek (hold: faster)"),
+                (&[Pad::DpadH], "10 s"),
                 (&[Pad::L1, Pad::R1], "60 s"),
                 (&[Pad::Square], "Audio & Subtitles"),
                 (if osd.chapters { &[Pad::DpadV] } else { &[] }, if osd.chapters { "Chapters" } else { "" }),

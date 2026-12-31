@@ -7,7 +7,7 @@ use crate::gpu_soft;
 use crate::gpu_soft::nuvio_ui_texture;
 use crate::gpu_ui::Quad;
 use crate::save_png;
-use crate::scrub::{pace, Found, Pictures, Row, DIGIT_SCALE, FILM};
+use crate::scrub::{pace, Found, Pictures, Row, DIGIT_SCALE, FILM, TILE};
 
 const END: i64 = 10_139_000;
 
@@ -82,38 +82,29 @@ pub fn motion() {
     // Held for 12 s through every pace, then let go: no jump, never back, rests on a tile.
     let (mut row, mut film) = (Row::new(), Film::new(10_000, END));
     row.start(1_234_000, END);
-    let (mut last, mut seen, mut steps, mut was) = (row.middle(), places(&row), 0, 0.0f32);
-    let mut changed = -20;
+    let (mut last, mut seen, mut was) = (row.middle(), places(&row), 0.0f32);
     for f in 0..720 {
         if f % 7 == 0 {
-            let (step, tiles) = pace(f * 1000 / 60, false, false);
-            row.hold(1, step, tiles);
+            row.hold(1, pace(f * 1000 / 60, false));
         }
-        let step = row.heading();
         frame(&mut row, &mut film);
-        if row.heading() != step {
-            steps += 1;
-            changed = f;
-        }
         let now = places(&row);
-        // Every picture that stays on the screen moves on evenly. While the steps change, one can be
-        // in the old and in the new row.
+        // Every picture that stays on the screen moves on evenly, also while it gets faster.
         let moved: Vec<f32> = now.iter().filter_map(|(id, x)| Some(seen.get(id)? - x)).collect();
-        if f - changed > 14 && !moved.is_empty() {
+        if !moved.is_empty() {
             let (low, high) = moved.iter().fold((f32::MAX, f32::MIN), |m, v| (m.0.min(*v), m.1.max(*v)));
-            assert!(low > -0.5 && high < 60.0, "frame {}: {} to {}", f, low, high);
-            assert!(f < 3 || f - changed < 17 || (high - was).abs() < 16.0, "frame {}: from {} to {}", f, was, high);
+            assert!(low > -0.5 && high < 230.0, "frame {}: {} to {}", f, low, high);
+            assert!(f < 3 || (high - was).abs() < 24.0, "frame {}: from {} to {}", f, was, high);
             was = high;
         }
         seen = now;
         assert!(row.middle() >= last, "went back");
         last = row.middle();
     }
-    assert_eq!(steps, 3);
     assert!(film.most <= 1, "{} pictures in one frame", film.most);
     row.release();
     let target = row.target();
-    assert!(target >= last && target % 120_000 == 0);
+    assert!(target >= last && target % TILE == 0);
     for _ in 0..90 {
         frame(&mut row, &mut film);
         assert!(row.middle() >= last && row.middle() <= target);
@@ -125,24 +116,39 @@ pub fn motion() {
     assert!((x - 960.0).abs() < 0.01, "rests at {}", x);
 
     // One press after that is ten seconds, and quick presses add up.
-    row.tap(1, 10_000);
+    row.tap(1, 1);
     assert_eq!(row.target(), target + 10_000);
-    row.tap(1, 10_000);
-    row.tap(-1, 10_000);
-    row.tap(-1, 10_000);
-    row.tap(-1, 10_000);
+    row.tap(1, 1);
+    row.tap(-1, 1);
+    row.tap(-1, 1);
+    row.tap(-1, 1);
     assert_eq!(row.target(), target - 10_000);
     for _ in 0..90 {
         frame(&mut row, &mut film);
     }
     assert_eq!(row.middle(), target - 10_000);
 
-    // Both ends can be reached, also with the longest steps, and nothing goes past them.
+    // A minute is six tiles on, and from between two tiles never less than a minute.
+    for (from, dir, to) in [(370_000, 1, 430_000), (363_000, 1, 430_000), (363_000, -1, 300_000), (430_000, -1, 370_000), (20_000, -1, 0)] {
+        row.start(from, END);
+        row.tap(dir, 6);
+        assert_eq!(row.target(), to);
+        row.tap(1, 6);
+        assert_eq!(row.target(), to + 60_000);
+        for _ in 0..120 {
+            frame(&mut row, &mut film);
+        }
+        // The neighbours are ten seconds away, as always.
+        let at = places(&row);
+        assert_eq!(row.middle(), to + 60_000);
+        assert!(at.contains_key(&((to + 70_000) as i32 / 1000 + 1)) && at.contains_key(&((to + 50_000) as i32 / 1000 + 1)));
+    }
+
+    // Both ends can be reached, also at full speed, and nothing goes past them.
     for (dir, long, end) in [(1, false, END), (1, true, END), (-1, false, 0), (-1, true, 0)] {
         row.start(5_000_000, END);
         for f in 0..3600 {
-            let (step, tiles) = pace(f * 1000 / 60, long, false);
-            row.hold(dir, step, tiles);
+            row.hold(dir, pace(f * 1000 / 60, long));
             frame(&mut row, &mut film);
             assert!((0..=END).contains(&row.middle()));
         }
@@ -163,7 +169,7 @@ pub fn motion() {
     // A short clip, and a screen that is late.
     row.start(3_000, 6_000);
     for f in 0..400 {
-        row.hold(1, 120_000, 6.0);
+        row.hold(1, 30.0);
         row.tick(1 + f % 13);
         row.draw(&place, &mut film);
         assert!(row.target() <= 6_000);
@@ -190,8 +196,7 @@ pub fn pictures(name: &str, mut under: impl FnMut(&mut [u32], &[Quad])) {
     row.start(3_800_000, END);
     for f in 0..140i64 {
         if f < 100 {
-            let (step, tiles) = pace(f * 1000 / 60, false, false);
-            row.hold(1, step, tiles);
+            row.hold(1, pace(f * 1000 / 60, false));
         } else {
             row.release();
         }
@@ -199,7 +204,7 @@ pub fn pictures(name: &str, mut under: impl FnMut(&mut [u32], &[Quad])) {
         row.draw(&place, &mut film);
         match f {
             40 => show(&mut row, "gliding"),
-            97 => show(&mut row, "steps"),
+            97 => show(&mut row, "faster"),
             _ => {}
         }
     }

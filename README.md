@@ -89,7 +89,7 @@ python tools/install.py 192.168.1.50 --go    # does it
 | Circle | Back. On Home it opens the menu; from there, Circle twice closes the app |
 | L1 / R1 | Switch tabs |
 | Square (while playing) | Audio and subtitles |
-| Left / Right (while playing) | Jump. Hold: look for a place with pictures, then Cross |
+| Left / Right (while playing) | Look for a place with pictures, then Cross. L1 / R1: a minute |
 | Up / Down (while playing) | Chapters |
 | On a keyboard | Triangle: space, Square: delete, L2: shift, R2: go |
 | Circle (while playing) | Hides the controls; again leaves the video |

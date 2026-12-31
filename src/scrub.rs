@@ -4,13 +4,15 @@
 //! stay as they are. So one step costs a few boxes, and the row can follow the screen at 60 or
 //! 120 pictures a second while the film underneath has 24.
 //!
-//! Places are counted in tiles: tile k is the film at k * step. The row glides while a button is
-//! held and comes to rest on a tile.
+//! Places are counted in tiles, ten seconds each, always: tile k is the film at k * TILE. The row
+//! glides while a button is held and comes to rest on a tile.
 
 use alloc::vec::Vec;
 
 use crate::gpu_ui::Quad;
 
+/// ms from one tile to the next.
+pub const TILE: i64 = 10_000;
 /// Tiles to each side of the middle that can be seen, one more while moving.
 const SIDE: i64 = 4;
 /// The middle picture at its widest, and the others compared with it.
@@ -74,17 +76,12 @@ struct Cell {
 
 pub struct Row {
     on: bool,
-    /// ms between two tiles.
-    step: i64,
     at: f32,
     speed: f32,
     goal: Option<f32>,
     /// Tiles per second wanted while held.
     push: f32,
-    next_step: i64,
     end: i64,
-    /// The row that is being replaced after a change of step: its step, and the tile both share.
-    old: Option<(i64, i64, f32)>,
     show: f32,
     cells: Vec<Cell>,
     size: (f32, f32),
@@ -109,24 +106,20 @@ fn ease(x: f32) -> f32 {
     1.0 - 1.0 / (1.0 + x + x * x * 0.5 + x * x * x / 6.0)
 }
 
-/// How fast the row moves after `held` ms: ms between tiles, and tiles per second.
-/// `long` is for the shoulder buttons.
-pub fn pace(held: i64, long: bool, turbo: bool) -> (i64, f32) {
-    if long {
-        return if held > 3000 { (300_000, 4.0) } else { (60_000, 4.0) };
-    }
+/// How fast the row moves after `held` ms, in tiles per second. `long` is for the shoulder buttons.
+pub fn pace(held: i64, long: bool) -> f32 {
     match held {
-        h if h > 8000 => (120_000, 6.0),
-        h if h > 4000 => (60_000, 6.0),
-        h if h > 1500 || turbo => (30_000, 6.0),
-        _ => (10_000, 5.0),
+        h if h > 5000 || long && h > 1200 => 30.0,
+        h if h > 2800 || long => 18.0,
+        h if h > 1200 => 11.0,
+        _ => 6.0,
     }
 }
 
 impl Row {
     pub fn new() -> Self {
         Row {
-            on: false, step: 10_000, at: 0.0, speed: 0.0, goal: None, push: 0.0, next_step: 0, end: 0, old: None, show: 0.0,
+            on: false, at: 0.0, speed: 0.0, goal: None, push: 0.0, end: 0, show: 0.0,
             cells: Vec::new(), size: (WIDE, TALL), digits: [0.0; 11], quads: Vec::new(), back: 0, frames: 0,
         }
     }
@@ -155,7 +148,7 @@ impl Row {
         let size = self.size;
         let digits = self.digits;
         *self = Row { size, digits, on: true, end: end.max(0), ..Row::new() };
-        self.at = ms.clamp(0, self.end) as f32 / self.step as f32;
+        self.at = ms.clamp(0, self.end) as f32 / TILE as f32;
     }
 
     pub fn stop(&mut self) {
@@ -167,40 +160,42 @@ impl Row {
 
     /// The place the row stands for.
     pub fn target(&self) -> i64 {
-        (near(self.goal.unwrap_or(self.at)) * self.step).clamp(0, self.end)
+        (near(self.goal.unwrap_or(self.at)) * TILE).clamp(0, self.end)
     }
 
     /// The tile in the middle right now.
     pub fn middle(&self) -> i64 {
-        (near(self.at) * self.step).clamp(0, self.end)
+        (near(self.at) * TILE).clamp(0, self.end)
     }
 
-    /// Step between tiles, negative on the way back.
+    /// Where the next pictures are needed, ms from here: further apart when it moves fast.
     pub fn heading(&self) -> i64 {
-        if self.speed < 0.0 || self.push < 0.0 { -self.step } else { self.step }
+        let v = if self.push != 0.0 { self.push } else { self.speed };
+        let far = (v.abs() / 6.0) as i64;
+        far.max(1) * if v < 0.0 { -TILE } else { TILE }
     }
 
     fn last(&self) -> f32 {
-        (self.end / self.step) as f32
+        (self.end / TILE) as f32
     }
 
-    /// One press: one tile, in the finest steps.
-    pub fn tap(&mut self, dir: i32, step: i64) {
+    /// One press: so many tiles on. From between two tiles, more than one is never less than that.
+    pub fn tap(&mut self, dir: i32, tiles: i64) {
         self.push = 0.0;
-        self.next_step = 0;
-        self.change(step);
-        let from = self.goal.unwrap_or(near(self.at) as f32);
-        self.goal = Some((from + dir.signum() as f32).clamp(0.0, self.last()));
+        let from = self.goal.unwrap_or(self.at);
+        let by = tiles as f32;
+        let to = match (tiles > 1, dir > 0) {
+            (false, _) => near(from) as f32 + dir.signum() as f32,
+            (true, true) => -floor(-(from + by) + 0.001),
+            (true, false) => floor(from - by + 0.001),
+        };
+        self.goal = Some(to.clamp(0.0, self.last()));
     }
 
-    /// Held: `step` and `tiles` a second from pace().
-    pub fn hold(&mut self, dir: i32, step: i64, tiles: f32) {
-        // Close to an end the steps are fine again, so that it can be reached.
-        let here = (self.at * self.step as f32) as i64;
-        let room = if dir > 0 { self.end - here } else { here };
+    /// Held: tiles a second from pace().
+    pub fn hold(&mut self, dir: i32, tiles: f32) {
         self.goal = None;
         self.push = dir.signum() as f32 * tiles;
-        self.next_step = if room < step * 2 { 10_000 } else { step };
     }
 
     /// Let go: comes to rest on the next tile.
@@ -212,23 +207,7 @@ impl Row {
         let to = self.at + self.speed / SPRING;
         let to = if self.push > 0.0 { -floor(-to) } else { floor(to) };
         self.push = 0.0;
-        self.next_step = 0;
         self.goal = Some(to.clamp(0.0, self.last()));
-    }
-
-    /// Other steps are only possible where both rows have a tile: the picture in the middle stays.
-    fn change(&mut self, step: i64) {
-        let here = near(self.at);
-        let ms = here * self.step;
-        if step == self.step || step <= 0 || ms % step != 0 {
-            return;
-        }
-        let rest = self.at - here as f32;
-        let to_goal = self.goal.map(|g| g - here as f32);
-        self.old = Some((self.step, ms, 1.0));
-        self.step = step;
-        self.at = (ms / step) as f32 + rest;
-        self.goal = to_goal.map(|_| (ms / step) as f32);
     }
 
     /// Moves on by `n` times 1/120 s: whole refreshes of a screen with 60 or 120 Hz, so that the
@@ -240,7 +219,6 @@ impl Row {
         if !self.on {
             return;
         }
-        let was = self.at;
         match self.goal {
             Some(goal) => {
                 // A spring without swinging, worked out exactly so that any dt is fine.
@@ -259,20 +237,10 @@ impl Row {
                 self.at += self.speed * dt;
             }
         }
-        // A new step waits for the next tile that both have.
-        if self.next_step > 0 && self.next_step != self.step && near(was) != near(self.at) {
-            self.change(self.next_step);
-        }
         let last = self.last();
         if self.goal.is_none() && (self.at < 0.0 || self.at > last) {
             self.at = self.at.clamp(0.0, last);
             self.speed = 0.0;
-        }
-        if let Some((_, _, left)) = &mut self.old {
-            *left -= dt / 0.2;
-            if *left <= 0.0 {
-                self.old = None;
-            }
         }
         for c in self.cells.iter_mut() {
             c.mix = (c.mix + dt / FADE).min(1.0);
@@ -281,7 +249,7 @@ impl Row {
     }
 
     /// The pictures for one tile: looked up, and at most one brought in per frame.
-    fn cell(&mut self, ms: i64, step: i64, from: &mut dyn Pictures, loads: &mut i32) -> usize {
+    fn cell(&mut self, ms: i64, from: &mut dyn Pictures, loads: &mut i32) -> usize {
         let i = match self.cells.iter().position(|c| c.ms == ms) {
             Some(i) => i,
             None => {
@@ -312,7 +280,7 @@ impl Row {
             c.mix = 0.0;
         }
         // One from further away only stands in for the right one.
-        let want = if found.off <= (step * 2 / 5).max(5_000) { 1.0 } else { 0.42 };
+        let want = if found.off <= TILE / 2 { 1.0 } else { 0.42 };
         c.light = if c.mix == 0.0 && c.before == 0 { want } else { c.light + (want - c.light) * 0.2 };
         // The GPU may have needed the room.
         if c.now > 0 && !from.there(c.now) {
@@ -338,47 +306,29 @@ impl Row {
 
         // The outer ones first, so that the middle lies on top; pictures are looked for the other way round.
         let here = near(self.at);
-        let mut tiles: Vec<(i64, i64, f32, f32)> = Vec::new();
+        let mut tiles: Vec<(i64, f32)> = Vec::new();
         for n in 0..=SIDE {
             for k in if n == 0 { [here, i64::MIN] } else if self.speed < 0.0 { [here - n, here + n] } else { [here + n, here - n] } {
-                if k != i64::MIN && k >= 0 && k * self.step <= self.end {
-                    tiles.push((k * self.step, self.step, k as f32 - self.at, show));
-                }
-            }
-        }
-        if let Some((step, shared, left)) = self.old {
-            let off = (shared / self.step) as f32 - self.at;
-            for n in 1..=SIDE {
-                for k in [n, -n] {
-                    let ms = shared + k * step;
-                    if ms >= 0 && ms <= self.end {
-                        // Below the new ones.
-                        tiles.push((ms, step, off + k as f32, -show * left));
-                    }
+                if k != i64::MIN && k >= 0 && k * TILE <= self.end {
+                    tiles.push((k * TILE, k as f32 - self.at));
                 }
             }
         }
         let place = |d: f32| mid + d * (w * SMALL + GAP) + d.clamp(-1.0, 1.0) * w * (1.0 - SMALL) / 2.0;
-        let shared = self.old.map_or(-1, |o| o.1);
-        let mut found: Vec<(usize, f32, f32)> = Vec::new();
-        for &(ms, step, d, a) in &tiles {
+        let mut found: Vec<(usize, f32)> = Vec::new();
+        for &(ms, d) in &tiles {
             if (place(d) - mid).abs() - w * SMALL / 2.0 < mid {
-                // The row that goes away takes no time from the new one.
-                let mut none = 0;
-                let i = self.cell(ms, step, from, if a < 0.0 { &mut none } else { &mut loads });
-                found.push((i, d, a));
+                found.push((self.cell(ms, from, &mut loads), d));
             }
         }
-        let fresh = self.old.map_or(1.0, |o| 1.0 - o.2);
-        found.sort_by(|a, b| (a.2 >= 0.0).cmp(&(b.2 >= 0.0)).then(b.1.abs().total_cmp(&a.1.abs())));
-        for &(i, d, a) in &found {
+        found.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
+        let a = show;
+        for &(i, d) in &found {
             let c = &self.cells[i];
             let close = (1.0 - d.abs()).max(0.0);
             let k = SMALL + (1.0 - SMALL) * close * close * (3.0 - 2.0 * close);
             let (tw, th) = (w * k, h * k);
             let x = place(d);
-            // While the steps change, only the one in the middle is there the whole time.
-            let a = if a < 0.0 { -a } else if c.ms == shared { a } else { a * fresh };
             let rect = [(x - tw / 2.0) * z, (line - th / 2.0) * z, tw * z, th * z];
             let r = 12.0 * z;
             let edge = (close * 2.0 - 1.0).max(0.0) * a;
@@ -404,7 +354,7 @@ impl Row {
     /// The filled part of the bar, its knob and the time under the middle picture.
     fn bar(&mut self, p: &Place) {
         let z = p.zoom;
-        let part = if self.end > 0 { (self.at * self.step as f32 / self.end as f32).clamp(0.0, 1.0) } else { 0.0 };
+        let part = if self.end > 0 { (self.at * TILE as f32 / self.end as f32).clamp(0.0, 1.0) } else { 0.0 };
         let fill = (p.right - p.left) * part;
         if fill > 8.0 {
             self.quads.push(boxed([p.left * z, p.bar * z, fill * z, 8.0 * z], 4.0 * z, [1.0; 4]));

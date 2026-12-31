@@ -591,7 +591,7 @@ pub const VERSION: &str = "0.15.0";
 pub const WHATS_NEW: (&str, &[&str]) = (
     "0.15.0",
     &[
-        "Scrubbing previews: hold Left or Right to see the scene before you jump to it",
+        "Scrubbing previews: Left or Right shows the scenes before you jump",
         "Sharper menus on a 4K TV",
         "Press Cross on someone in the cast to see what else they are in",
         "Smoother playback, and a short network outage no longer ends a film",
