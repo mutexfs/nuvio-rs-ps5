@@ -6018,7 +6018,6 @@ pub fn render_still_bg(fb: &mut [u32], images: &mut ImageStore, url: &str, seed:
 pub struct PlayerOsd<'a> {
     pub title: &'a str,
     pub subtitle: &'a str,
-    pub hud: &'a str,
     pub paused: bool,
     pub progress: f32,
     pub position_text: &'a str,
@@ -6229,7 +6228,7 @@ fn subtitle_lines(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, cx: us
 const SUB_BOTTOM: usize = 98;
 
 /// How much of the bottom the open controls take, with some air above the title.
-const OSD_H: usize = 306;
+const OSD_H: usize = 240;
 
 /// Pictures of subtitles stay above this line while the controls are open.
 pub fn osd_top() -> usize {
@@ -6249,53 +6248,23 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
         // Top + bottom scrims
         let bottom = lh();
         ov_fade_v(fb, 0, 0, lw(), 180, 0x000000, 150, 0);
-        ov_fade_v(fb, 0, bottom - 480, lw(), 480, 0x000000, 0, 240);
+        ov_fade_v(fb, 0, bottom - 400, lw(), 400, 0x000000, 0, 235);
         let left = 84usize;
         let right = lw() - 84;
         // Play / pause circle
-        let head = bottom - 286;
+        let bar_y = bottom - 118;
+        let head = bar_y - 102;
         ov_rounded(fb, left, head + 4, 72, 72, 36, 0xE6FF_FFFF);
         draw_icon(fb, if osd.paused { 6 } else { 7 }, left + 36, head + 40, 28, 0xFF10_1012);
         let tx = left + 96;
         let one = osd.subtitle.is_empty();
-        let title = fit_text(osd.title, 40.0, WEIGHT_SEMIBOLD, right - tx - 340);
+        let title = fit_text(osd.title, 40.0, WEIGHT_SEMIBOLD, right - tx - 20);
         draw_text_shadow_weight(fb, tx, if one { head + 16 } else { head - 6 }, &title, 40.0, C_WHITE, WEIGHT_SEMIBOLD, 2);
         if !one {
             let subline = fit_text(osd.subtitle, 28.0, WEIGHT_REGULAR, right - tx - 20);
             draw_text_shadow_weight(fb, tx, head + 46, &subline, 28.0, C_NEUTRAL_200, WEIGHT_REGULAR, 1);
         }
-        // Right badges: codec / HDR / DV / HW
-        let hud_u = String::from(osd.hud);
-        let mut badges: Vec<&str> = Vec::new();
-        if hud_u.contains("HEVC") || hud_u.contains("hevc") {
-            badges.push("HEVC");
-        } else if hud_u.contains("AV1") || hud_u.contains("av1") {
-            badges.push("AV1");
-        } else if hud_u.contains("AVC") || hud_u.contains("h264") {
-            badges.push("H.264");
-        }
-        if hud_u.contains("DV") {
-            badges.push("DOLBY VISION");
-        } else if hud_u.contains("HDR10") || hud_u.contains("HDR") {
-            badges.push("HDR10");
-        }
-        if hud_u.contains("4K") || hud_u.contains("3840") || hud_u.contains("2160") {
-            badges.push("4K");
-        }
-        let mut bx = right;
-        for b in badges.iter().rev() {
-            let tw = text_width_px(b, 20.0, WEIGHT_SEMIBOLD);
-            let bw = tw + 28;
-            if bx < bw {
-                break;
-            }
-            let xx = bx.saturating_sub(bw);
-            ov_rounded(fb, xx, head, bw, 40, 10, 0xB800_0000);
-            draw_text_weight(fb, xx + 14, cap_top(head + 20, 20.0), b, 20.0, 0xFFF5_F7FA, WEIGHT_SEMIBOLD);
-            bx = xx.saturating_sub(8);
-        }
         // Progress bar
-        let bar_y = bottom - 184;
         ov_rounded(fb, left, bar_y, right - left, 8, 4, 0x55FF_FFFF);
         let mut frac = osd.progress;
         if frac < 0.0 { frac = 0.0; } else if frac > 1.0 { frac = 1.0; }
@@ -6317,23 +6286,39 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
             ov_rounded(fb, bx, head - 72, bw, 56, 16, 0xF2FF_FFFF);
             draw_text_weight(fb, bx + 22, head - 64, osd.position_text, 30.0, 0xFF10_1012, WEIGHT_SEMIBOLD);
         }
-        // Times
-        draw_text_shadow_weight(fb, left, bar_y + 20, osd.position_text, 28.0, C_WHITE, WEIGHT_MEDIUM, 1);
-        let dur_w = text_width_px(osd.duration_text, 28.0, WEIGHT_MEDIUM);
-        draw_text_shadow_weight(fb, right.saturating_sub(dur_w), bar_y + 20, osd.duration_text, 28.0, C_NEUTRAL_200, WEIGHT_MEDIUM, 1);
-        // Track info. The technical line is in the log.
-        let hud_line = fit_text(&format!("Audio: {}   \u{b7}   Subtitles: {}", osd.audio_label, osd.sub_label), 24.0, WEIGHT_REGULAR, right - left);
-        draw_text_shadow_weight(fb, left, bar_y + 68, &hud_line, 24.0, C_NEUTRAL_200, WEIGHT_REGULAR, 1);
-        // Controls hint
+        // One line: the times, and at the other end the buttons that cannot be guessed.
+        let line = bar_y + 50;
+        draw_text_shadow_weight(fb, left, cap_top(line, 28.0), osd.position_text, 28.0, C_WHITE, WEIGHT_MEDIUM, 1);
+        let at = left + text_width_px(osd.position_text, 28.0, WEIGHT_MEDIUM) + 10;
+        let whole = format!("/ {}", osd.duration_text);
+        draw_text_shadow_weight(fb, at, cap_top(line, 28.0), &whole, 28.0, C_NEUTRAL_200, WEIGHT_MEDIUM, 1);
         if !osd.list_open {
-            draw_prompts(fb, left, bottom - 44, &[
-                (&[Pad::Cross], if osd.scrubbing { "Go here" } else if osd.paused { "Resume" } else { "Pause" }),
-                (&[Pad::DpadH], "10 s"),
-                (&[Pad::L1, Pad::R1], "60 s"),
-                (&[Pad::Square], "Audio & Subtitles"),
-                (if osd.chapters { &[Pad::DpadV] } else { &[] }, if osd.chapters { "Chapters" } else { "" }),
-                (&[Pad::Circle], if osd.scrubbing { "Cancel" } else if osd.stuck { "Back" } else { "Hide" }),
-            ]);
+            let room = right - at - text_width_px(&whole, 28.0, WEIGHT_MEDIUM) - 40;
+            let mut spoken = format!("Audio: {}  \u{b7}  Subtitles: {}", osd.audio_label, osd.sub_label);
+            for _ in 0..2 {
+                let mut items: Vec<(&[Pad], &str)> = Vec::new();
+                if osd.scrubbing {
+                    items.push((&[Pad::Cross], "Go here"));
+                    items.push((&[Pad::DpadH], "10 s"));
+                    items.push((&[Pad::L1, Pad::R1], "60 s"));
+                    items.push((&[Pad::Circle], "Cancel"));
+                } else {
+                    items.push((&[Pad::Square], &spoken));
+                    if osd.chapters {
+                        items.push((&[Pad::DpadV], "Chapters"));
+                    }
+                    items.push((&[Pad::Options], "Info"));
+                    if osd.stuck {
+                        items.push((&[Pad::Circle], "Back"));
+                    }
+                }
+                let w = prompts_width(&items);
+                if w <= room {
+                    draw_prompts(fb, right - w, line, &items);
+                    break;
+                }
+                spoken = String::from("Audio & Subtitles");
+            }
         }
     }
     if let Some(ms) = osd.spinner {
@@ -6364,6 +6349,59 @@ fn row_controls(fb: &mut [u32], osd: &PlayerOsd) {
         (&[Pad::L1, Pad::R1], "60 s"),
         (&[Pad::Circle], "Cancel"),
     ]);
+}
+
+/// StreamInfoOverlay.kt: everything about what is playing, over the video.
+pub fn render_info(fb: &mut [u32], title: &str, sections: &[crate::info::Section], line_on: bool) {
+    if fb.len() < WIDTH * HEIGHT {
+        return;
+    }
+    let size = zoom();
+    set_zoom(100);
+    panel_scrim(fb);
+    let (left, right) = (84usize, lw() - 84);
+    let row_h = LH_LABEL_M + 6 + LH_BODY_S + LH_TITLE_M + 26;
+    let hints = lh() - 60;
+    let mut y = (hints - 30).saturating_sub(sections.len() * row_h);
+    draw_text_weight(fb, left, y.saturating_sub(76), &fit_text(title, 40.0, WEIGHT_SEMIBOLD, right - left), 40.0, C_WHITE, WEIGHT_SEMIBOLD);
+    for s in sections {
+        draw_text_weight(fb, left, y, s.title, 20.0, 0xFF8E_8E96, WEIGHT_SEMIBOLD);
+        let top = y + LH_LABEL_M + 2;
+        let mut x = left;
+        for i in &s.items {
+            if x + 120 > right {
+                break;
+            }
+            let value = fit_text(&i.value, 30.0, WEIGHT_MEDIUM, right - x);
+            draw_text_weight(fb, x, top, i.label, 22.0, 0xFFA8_A8B0, WEIGHT_REGULAR);
+            draw_text_weight(fb, x, top + LH_BODY_S, &value, 30.0, C_WHITE, WEIGHT_MEDIUM);
+            x += text_width_px(&value, 30.0, WEIGHT_MEDIUM).max(text_width_px(i.label, 22.0, WEIGHT_REGULAR)) + 64;
+        }
+        y += row_h;
+    }
+    draw_prompts(fb, left, hints, &[(&[Pad::Cross], if line_on { "Hide playback stats" } else { "Show playback stats" }), (&[Pad::Circle], "Close")]);
+    set_zoom(size);
+}
+
+/// The measurements in one line, top left, small enough to watch a film with.
+pub fn render_stats(fb: &mut [u32], items: &[crate::info::Item]) {
+    if fb.len() < WIDTH * HEIGHT {
+        return;
+    }
+    let size = zoom();
+    set_zoom(100);
+    const PX: f32 = 20.0;
+    let widths: Vec<(usize, usize)> = items.iter().map(|i| (text_width_px(i.label, PX, WEIGHT_MEDIUM), text_width_px(&i.value, PX, WEIGHT_SEMIBOLD))).collect();
+    let w = widths.iter().map(|w| w.0 + 8 + w.1 + 24).sum::<usize>() + 8;
+    let (x, y, h) = (24usize, 20usize, 36usize);
+    ov_rounded(fb, x, y, w, h, 10, 0x9900_0000);
+    let mut at = x + 16;
+    for (i, (a, b)) in items.iter().zip(widths) {
+        draw_text_weight(fb, at, cap_top(y + h / 2, PX), i.label, PX, 0xFFA0_A0A8, WEIGHT_MEDIUM);
+        draw_text_weight(fb, at + a + 8, cap_top(y + h / 2, PX), &i.value, PX, if i.bad { 0xFFFF_B340 } else { C_WHITE }, WEIGHT_SEMIBOLD);
+        at += a + 8 + b + 24;
+    }
+    set_zoom(size);
 }
 
 /// PlayerClockOverlay: the time, and when the video ends, top right with the controls.

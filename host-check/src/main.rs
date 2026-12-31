@@ -32,6 +32,8 @@ mod gfx;
 mod gpu_ui;
 #[path = "../../src/scrub.rs"]
 mod scrub;
+#[path = "../../src/info.rs"]
+mod info;
 mod row_test;
 mod gpu_soft;
 #[path = "../../src/image.rs"]
@@ -2503,7 +2505,6 @@ fn render_previews() {
     let osd = gfx::PlayerOsd {
         title: "Interstellar",
         subtitle: "4K REMUX DV · DOLBY VISION",
-        hud: "hevc 3840x2160 [HW VDEC2] [DV->HDR10] VQ:14 AQ:9",
         paused: false,
         progress: 0.42,
         position_text: "00:42:16",
@@ -2511,8 +2512,8 @@ fn render_previews() {
         osd_visible: true,
         subtitle_text: "Do not go gentle\ninto that good night.",
         sub_style: &style,
-        audio_label: "TrueHD 7.1",
-        sub_label: "English (ASS)",
+        audio_label: "English",
+        sub_label: "Off",
         spinner: None,
         stuck: false,
         scrubbing: false,
@@ -2524,6 +2525,40 @@ fn render_previews() {
     gfx::render_player_overlay(&mut fb, &osd);
     gfx::render_player_clock(&mut fb, "21:14", "23:40");
     save_png("/work/previews/player_osd.png", &fb);
+    {
+        // The info screen, and the line with measurements.
+        let mut meter = info::Meter::default();
+        let start = info::Stats { net_bytes: 5_000_000, file_bytes: 92_464_000_000, shown: 700, dropped: 4, stalls: 1, buffer_ms: 9000, full: 0, kbps: 61_480, fps_milli: 23_976, width: 3840, height: 2160, bits: 10, dv_profile: 7, hdr_file: 16, hdr_out: 1, hardware: 1 };
+        meter.step(&start, 1000, false);
+        meter.step(&info::Stats { net_bytes: 5_000_000 + 14_750_000, shown: 724, buffer_ms: 41_200, ..start }, 2000, false);
+        let words = |m: &info::Meter| m.line(false).iter().map(|i| format!("{} {}{}", i.label, i.value, if i.bad { "!" } else { "" })).collect::<Vec<_>>().join(" | ");
+        assert_eq!(words(&meter), "FPS 24.0 | DROPPED 0 | BITRATE 61.4 Mb/s | NET 118 Mb/s | BUFFER 41 s | STALLS 0");
+        let line = meter.line(false);
+        gfx::render_stats(&mut fb, &line);
+        save_png("/work/previews/player_osd_stats.png", &fb);
+        meter.step(&info::Stats { net_bytes: 5_000_000 + 14_750_000, shown: 740, dropped: 6, stalls: 2, buffer_ms: 1200, kbps: 0, ..start }, 3000, false);
+        assert_eq!(words(&meter), "FPS 16.0 | DROPPED 2! | NET 78.6 Mb/s | BUFFER 1 s! | STALLS 1!");
+        let source = info::Source { addon: "TORRENTIO".into(), file: "Dune.2021.2160p.BluRay.REMUX.HEVC.DTS-HD.MA.TrueHD.7.1.Atmos-FGT.mkv".into(), drive: false };
+        let audio = info::Track { format: "Dolby TrueHD 7.1 + Atmos".into(), language: "English".into(), name: String::new(), khz: 48 };
+        let sub = info::Track { format: "PGS".into(), language: "English".into(), name: "SDH".into(), khz: 0 };
+        let all = info::sections(&source, "hevc", &start, 9_326_000, Some(&audio), "Dolby Digital 5.1 (converted)", Some(&sub));
+        assert_eq!(all.iter().map(|s| s.title).collect::<Vec<_>>(), ["SOURCE", "VIDEO", "FILE", "AUDIO", "SUBTITLES"]);
+        assert_eq!(all[1].items[3].value, "Dolby Vision 7, shown as HDR10");
+        assert_eq!(all[2].items.iter().map(|i| i.value.as_str()).collect::<Vec<_>>(), ["86.1 GB", "79.3 Mb/s"]);
+        assert_eq!(all[3].items[3].value, "Dolby Digital 5.1");
+        assert_eq!(info::sections(&info::Source::default(), "h264", &info::Stats::default(), 0, None, "", None).len(), 1);
+        for zoom in [100, 150] {
+            gfx::set_zoom(zoom);
+            fb.fill(0);
+            gfx::render_info(&mut fb, "Dune", &all, true);
+            gfx::render_stats(&mut fb, &line);
+            save_png(&format!("/work/previews/player_info_{}.png", zoom), &fb);
+            gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
+            gfx::render_player_overlay(&mut fb, &gfx::PlayerOsd { audio_label: "Portuguese (Brazil)", sub_label: "Portuguese (Brazil)", paused: true, ..osd });
+            save_png(&format!("/work/previews/player_osd_{}.png", zoom), &fb);
+        }
+        gfx::set_zoom(state.player_zoom());
+    }
     for size in [80, 100, 150, 200] {
         gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
         let style = style.with_preset(subtitles::SubtitleSize(size));
@@ -2929,7 +2964,7 @@ fn test_settings_tabs() {
         "Nuvio account", "Sync now", "Switch profile", "Sync changes to your account", "Synced add-ons",
         "App Theme", "AMOLED black", "Menu size", "Player size", "Subtitle size", "Subtitle font", "Subtitle text color", "Subtitle background", "Subtitle drop shadow", "Sharper menus", "Menu sounds", "4K menus (experimental)",
         "Home layout", "Poster card size",
-        "Default stream sort", "Prefer Dolby Vision", "Picture output", "Restart Nuvio", "TV brightness", "Sources to show", "Add-on's own source text", "Autoplay next episode", "Skip Intro", "Try the next source", "Start the last source", "Load previews ahead", "Preferred audio language", "Sound output", "Receiver delay", "Preferred subtitle language",
+        "Default stream sort", "Prefer Dolby Vision", "Picture output", "Restart Nuvio", "TV brightness", "Sources to show", "Add-on's own source text", "Autoplay next episode", "Skip Intro", "Try the next source", "Start the last source", "Load previews ahead", "Playback stats", "Preferred audio language", "Sound output", "Receiver delay", "Preferred subtitle language",
         "Parallel connections", "Playback buffer", "Buffer before playing", "Reset to default", "Streaming service", "Usenet connections",
         "TorBox", "Resolve playable links", "Usenet streaming", "USB drive", "Add-ons",
         "Image cache", "Diagnostics",

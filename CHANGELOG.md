@@ -10,10 +10,15 @@
 - A Next Episode card near the end of an episode: Cross starts it. An episode that ends now leads on to the next one,
   also with autoplay off.
 - The time and "Ends at" are at the top right of the player.
+- The controls of the player take less room: one line with the times and the buttons that cannot be guessed. Format labels
+  moved to a new Info screen (Options button): source, file, video, sound and subtitles.
+- Playback stats, one line at the top left while a video plays: pictures per second, dropped, bitrate, network, buffer and
+  stalls. Off until you turn it on, in Info or in Settings, Playback, Player Interface.
+- A place or chapter chosen while paused plays at once.
 - Settings has the same tabs as Android TV and shows when there are more. Playback is grouped in sections that open and
   close; subtitles and network are now there. Add-ons moved from the menu on the left to Settings, Content & Discovery.
 - Sources: L1 and R1 switch the tabs, Triangle opens a list of orders, and the one in use stands above the sources.
-- TrueHD: after a jump the sound no longer falls back to stereo. The player says in plain words how the sound is sent.
+- TrueHD: after a jump the sound no longer falls back to stereo. Info says how the sound is sent.
 - Add-ons: the box at the top installs one. Before, it was only a picture and the real one was below the list.
 - Sharper menus on a 4K TV. The menus are drawn at 1080p and were simply stretched; now edges and letters stay sharp.
   Settings, Advanced, "Sharper menus" turns it off.

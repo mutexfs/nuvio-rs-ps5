@@ -294,6 +294,7 @@ pub enum SettingId {
     NextSource,
     StartLast,
     PreviewsAhead,
+    StatsLine,
     Share,
     PreferDv,
     Hdr,
@@ -867,6 +868,8 @@ pub struct AppState {
     pub settings_autoplay: bool,
     pub settings_skip: bool,
     pub previews_ahead: bool,
+    /// The line with measurements over a video.
+    pub stats_line: bool,
     /// A source that does not start: go on with the next one.
     pub settings_next_source: bool,
     /// Play goes on with the source used last instead of waiting for a choice.
@@ -1070,6 +1073,7 @@ impl AppState {
             settings_autoplay: false,
             settings_skip: true,
             previews_ahead: false,
+            stats_line: false,
             settings_next_source: true,
             settings_start_last: false,
             auto_source: false,
@@ -3650,6 +3654,7 @@ impl AppState {
             Section::PlayerInterface => alloc::vec![
                     row(Id::PlayerSize, Choice, "Player size", "Title, times and buttons during a video", String::from(PLAYER_SIZES[self.player_size % PLAYER_SIZES.len()].0)),
                     row(Id::PreviewsAhead, Toggle(self.previews_ahead), "Load previews ahead", "Scrubbing previews are ready sooner. Downloads 100 MB to 1 GB more per film", none()),
+                    row(Id::StatsLine, Toggle(self.stats_line), "Playback stats", "One line at the top of a video: pictures per second, bitrate, speed, buffer. Also in the player under Info", none()),
                 ],
             Section::Audio => alloc::vec![
                     row(Id::AudioLang, Choice, "Preferred audio language", "Used when the file has a matching track", lang(self.settings_audio_lang, "File default")),
@@ -3835,6 +3840,7 @@ impl AppState {
             SettingId::Sort => self.sort_by(self.sort_order.toggle()),
             SettingId::AutoplayNext => self.settings_autoplay = !self.settings_autoplay,
             SettingId::PreviewsAhead => self.previews_ahead = !self.previews_ahead,
+            SettingId::StatsLine => self.stats_line = !self.stats_line,
             SettingId::SkipIntro => self.settings_skip = !self.settings_skip,
             SettingId::NextSource => self.settings_next_source = !self.settings_next_source,
             SettingId::StartLast => self.settings_start_last = !self.settings_start_last,
@@ -3925,6 +3931,7 @@ impl AppState {
             ("sort", json::s(self.sort_order.label())),
             ("autoplay_next", json::boolean(self.settings_autoplay)),
             ("previews_ahead", json::boolean(self.previews_ahead)),
+            ("stats_line", json::boolean(self.stats_line)),
             ("skip_intro", json::boolean(self.settings_skip)),
             ("next_source", json::boolean(self.settings_next_source)),
             ("start_last", json::boolean(self.settings_start_last)),
@@ -4008,6 +4015,7 @@ impl AppState {
         self.settings_autoplay = flag("autoplay_next", self.settings_autoplay);
         self.settings_skip = flag("skip_intro", true);
         self.previews_ahead = flag("previews_ahead", false);
+        self.stats_line = flag("stats_line", false);
         self.settings_next_source = flag("next_source", true);
         self.settings_start_last = flag("start_last", false);
         // Up to 0.14.6 this was "share" and off unless turned on. Who had it off is told once.

@@ -23,6 +23,7 @@ mod fs;
 mod gfx;
 mod gpu_ui;
 mod scrub;
+mod info;
 mod image;
 mod json;
 mod models;
@@ -101,6 +102,8 @@ extern "C" {
     fn nuvio_preview_find(ms: i64, off: *mut i64) -> c_int;
     fn nuvio_player_row(quads: *const gpu_ui::Quad, back: c_int, n: c_int);
     fn nuvio_row_init() -> c_int;
+    fn nuvio_player_stats(out: *mut info::Stats);
+    fn nuvio_player_codec() -> *const c_char;
     fn evo_agc_runtime_read_scanout(bgra: *mut u32, w: c_int, h: c_int);
     fn nuvio_ui_texture(id: u32, argb: *const u32, w: c_int, h: c_int, white: c_int) -> c_int;
     fn nuvio_player_frame_ready() -> c_int;
@@ -1947,6 +1950,9 @@ struct PlayPrefs {
     buffer_mb: u16,
     /// Collect the small pictures for the bar while the film plays.
     previews_ahead: bool,
+    /// The line with measurements.
+    stats_line: bool,
+    source: info::Source,
     start_buffer_sec: u8,
     audio_lang: usize,
     audio_output: usize,
@@ -1983,6 +1989,7 @@ struct Watched<'a> {
     keep: &'a TrackKeep,
     sound: Option<(usize, usize)>,
     look: Option<Look>,
+    stats_line: bool,
 }
 
 /// Saves the place, the picks and the settings. Runs while the video plays too,
@@ -1991,6 +1998,10 @@ fn note_watched(fd: c_int, state: &mut AppState, played: &Option<Choice>, w: &Wa
     if let Some((output, delay_ms)) = w.sound {
         state.audio_output = output;
         state.audio_delay = delay_ms / app::AUDIO_DELAY_STEP_MS;
+        state.settings_dirty = true;
+    }
+    if state.stats_line != w.stats_line {
+        state.stats_line = w.stats_line;
         state.settings_dirty = true;
     }
     if let Some(look) = w.look {
@@ -2035,6 +2046,8 @@ struct PlayResult {
     sound: Option<(usize, usize)>,
     /// The same for the look of the subtitles.
     look: Option<Look>,
+    /// None when nothing was played.
+    stats_line: Option<bool>,
 }
 
 /// "2h 49min", "169 min" or "49m" to seconds.
@@ -2496,6 +2509,11 @@ unsafe fn run_playback_loop(
     let mut subtitle = String::new();
     let mut sub_at = 0i64;
     let mut track_menu = false;
+    // The screen with everything about the file, and the line with measurements.
+    let mut info_open = false;
+    let mut stats_line = prefs.stats_line;
+    let mut meter = info::Meter::default();
+    let mut stats = info::Stats::default();
     // The list of chapters is open, with this one in focus.
     let mut chapter_menu: Option<usize> = None;
     let mut tracks_panel = Panel::new(
@@ -2548,7 +2566,7 @@ unsafe fn run_playback_loop(
         if !loading && now >= save_at {
             // Not in the middle of a jump: the place is not final then.
             if save_at > 0 && scrub.is_none() && st != PLAYER_SEEKING {
-                save(&Watched { pos_ms, dur_ms, ended: false, keep: &keep, sound, look });
+                save(&Watched { pos_ms, dur_ms, ended: false, keep: &keep, sound, look, stats_line });
             }
             save_at = now + 60_000;
         }
@@ -2704,7 +2722,7 @@ unsafe fn run_playback_loop(
                 pressed &= !ps5_io::BTN_CIRCLE;
             }
         }
-        let skip_now = part.is_some() && !row.on() && !card_on && !track_menu && chapter_menu.is_none() && (skip_left > 0 || osd_was_on);
+        let skip_now = part.is_some() && !info_open && !row.on() && !card_on && !track_menu && chapter_menu.is_none() && (skip_left > 0 || osd_was_on);
         if skip_now != skip_shown || (skip_now && !osd_was_on && now - skip_drawn > 200) {
             skip_shown = skip_now;
             skip_drawn = now;
@@ -2737,7 +2755,15 @@ unsafe fn run_playback_loop(
             dirty = true;
         }
         let stick = |v: u8| if v < 50 { -1 } else if v > 205 { 1 } else { 0 };
-        if let Some(at) = chapter_menu {
+        if info_open {
+            if pressed & ps5_io::BTN_CROSS != 0 {
+                stats_line = !stats_line;
+                save_at = now + 2000;
+            }
+            if pressed & (ps5_io::BTN_CIRCLE | ps5_io::BTN_OPTIONS) != 0 {
+                info_open = false;
+            }
+        } else if let Some(at) = chapter_menu {
             let dir = if held & ps5_io::BTN_UP != 0 || stick(pd.left_stick_y) < 0 {
                 1
             } else if held & ps5_io::BTN_DOWN != 0 || stick(pd.left_stick_y) > 0 {
@@ -2764,6 +2790,9 @@ unsafe fn run_playback_loop(
                 chapter_menu = None;
                 pos_ms = chapters[to].0;
                 nuvio_player_seek_to(pos_ms);
+                if core::mem::take(&mut paused) {
+                    nuvio_player_set_paused(0);
+                }
                 wait_since = now;
                 wait_logged = true;
                 log_bytes(fd, format!("[nuvio-rs] chapter {} of {}: {} s", to + 1, chapters.len(), pos_ms / 1000).as_bytes());
@@ -2865,6 +2894,11 @@ unsafe fn run_playback_loop(
                     nuvio_player_set_paused(if paused { 1 } else { 0 });
                 }
             }
+            if pressed & ps5_io::BTN_OPTIONS != 0 {
+                scrub = None;
+                info_open = true;
+                hud_at = 0;
+            }
             if pressed & ps5_io::BTN_SQUARE != 0 {
                 scrub = None;
                 track_menu = true;
@@ -2946,6 +2980,10 @@ unsafe fn run_playback_loop(
             if scrub.is_some() && (commit || (!scrub_waits && dir == 0 && now - scrub_at > 450)) {
                 let to = scrub.take().unwrap_or(0);
                 nuvio_player_seek_to(to);
+                // Chosen with Cross: that is where it goes on.
+                if commit && core::mem::take(&mut paused) {
+                    nuvio_player_set_paused(0);
+                }
                 pos_ms = to;
                 wait_since = now;
                 wait_logged = true;
@@ -3026,6 +3064,9 @@ unsafe fn run_playback_loop(
 
         if now - hud_at > 1000 {
             hud_at = now;
+            nuvio_player_stats(&mut stats);
+            meter.step(&stats, now, paused);
+            dirty |= stats_line || info_open;
             nuvio_player_get_hud(hud_buf.as_mut_ptr() as *mut c_char, hud_buf.len() as c_int);
             let first = hud.is_empty();
             hud.clear();
@@ -3054,7 +3095,7 @@ unsafe fn run_playback_loop(
             }
         }
 
-        let osd_on = bar.on(now, paused) || scrub.is_some() || chapter_menu.is_some() || waiting && now - wait_since > 250;
+        let osd_on = info_open || bar.on(now, paused) || scrub.is_some() || chapter_menu.is_some() || waiting && now - wait_since > 250;
         let shown_pos = if row.on() { row_from } else { scrub.unwrap_or(pos_ms) };
         if osd_on && shown_pos / 1000 != shown_sec {
             shown_sec = shown_pos / 1000;
@@ -3066,7 +3107,7 @@ unsafe fn run_playback_loop(
             log_bytes(fd, format!("[nuvio-rs] sound output: {} delay={} ms", tracks_panel.value(Control::Output), tracks_panel.receiver_ms).as_bytes());
         }
         osd_was_on = osd_on;
-        let show = track_menu || osd_on || !subtitle.is_empty() || sub_image || skip_shown || card_on;
+        let show = stats_line || track_menu || osd_on || !subtitle.is_empty() || sub_image || skip_shown || card_on;
         if show != was_shown || (was_shown && !osd_on && shown_sec >= 0) {
             was_shown = show;
             if !osd_on {
@@ -3090,27 +3131,40 @@ unsafe fn run_playback_loop(
                 if !subtitle.is_empty() {
                     gfx::render_subtitle(osd_fb, &subtitle, &sub_style, 30);
                 }
+            } else if info_open {
+                let track = |sel: i32| tracks.iter().find(|t| t.stream_index == sel);
+                let audio = track(audio_sel).map(|t| {
+                    let mut format = app::audio_format_name(&t.codec_name(), t.channels);
+                    if t.atmos() {
+                        format.push_str(" + Atmos");
+                    }
+                    info::Track { format, language: app::language_name(&t.language()), name: String::new(), khz: t.sample_rate / 1000 }
+                });
+                let sub = match outside.get((sub_sel - extras::OUTSIDE).max(0) as usize) {
+                    Some(o) if sub_sel >= extras::OUTSIDE => Some(info::Track { format: String::from("Outside the video"), language: app::language_name(&o.lang), name: o.title.clone(), khz: 0 }),
+                    _ => track(sub_sel).map(|t| info::Track {
+                        format: panel_tracks(core::slice::from_ref(t), player_tracks::TRACK_KIND_SUBTITLE).first().map_or_else(String::new, |p| String::from(p.badge)),
+                        language: app::language_name(&t.language()),
+                        name: t.title(),
+                        khz: 0,
+                    }),
+                };
+                let all = info::sections(&prefs.source, cstr_to_str(nuvio_player_codec()), &stats, dur_ms, audio.as_ref(), cstr_to_str(nuvio_player_audio_output()), sub.as_ref());
+                gfx::render_info(osd_fb, title, &all, stats_line);
             } else {
                 let pos_text = fmt_time((shown_pos / 1000).max(0) as u32);
                 let name_of = |sel: i32| tracks.iter().find(|t| t.stream_index == sel);
-                let mut audio_label = name_of(audio_sel).map(audio_track_name).unwrap_or_default();
-                let passed = cstr_to_str(nuvio_player_audio_output());
-                if !passed.is_empty() {
-                    audio_label.push_str(&match passed.strip_suffix(" (converted)") {
-                        Some(to) => format!(", sent as {}", to),
-                        None if passed.ends_with("PCM") => format!(", sent as {}", passed),
-                        None => String::from(", sent untouched"),
-                    });
-                }
+                let spoken = |lang: String, else_: &str| if lang.is_empty() { String::from(else_) } else { lang };
+                // Everything else about them is in the info screen and behind Square.
+                let audio_label = spoken(name_of(audio_sel).map_or_else(String::new, |t| app::language_name(&t.language())), "Default");
                 let sub_label = match outside.get((sub_sel - extras::OUTSIDE).max(0) as usize) {
-                    Some(o) if sub_sel >= extras::OUTSIDE => join_dot(app::language_name(&o.lang), &fit_owned(&o.title, 40)),
-                    _ => name_of(sub_sel).map_or_else(|| String::from("Off"), |t| subtitle_track_name(t)),
+                    Some(o) if sub_sel >= extras::OUTSIDE => spoken(app::language_name(&o.lang), "On"),
+                    _ => name_of(sub_sel).map_or_else(|| String::from("Off"), |t| spoken(app::language_name(&t.language()), "On")),
                 };
                 let dur_text = if dur_ms > 0 { fmt_time((dur_ms / 1000) as u32) } else { String::from("--:--") };
                 gfx::render_player_overlay(osd_fb, &PlayerOsd {
                     title,
                     subtitle: subtitle_label,
-                    hud: hud.as_str(),
                     paused,
                     progress: if dur_ms > 0 { shown_pos as f32 / dur_ms as f32 } else { 0.0 },
                     position_text: pos_text.as_str(),
@@ -3151,6 +3205,9 @@ unsafe fn run_playback_loop(
                     gfx::render_chapters(osd_fb, &chapters, pos_ms, dur_ms, at, &prefs.palette);
                 }
             }
+        }
+        if dirty && stats_line && !row.on() && !track_menu {
+            gfx::render_stats(osd_fb, &meter.line(prefs.source.drive));
         }
         let screen_shot = SHOT.starts_with("shotscreen");
         if !SHOT.is_empty() && !screen_shot {
@@ -3206,7 +3263,7 @@ unsafe fn run_playback_loop(
     if loading {
         pos_ms = 0;
     }
-    PlayResult { status: format!("STOPPED {}", title), error, ended, next: go_next, pos_ms, dur_ms, keep, sound, look }
+    PlayResult { status: format!("STOPPED {}", title), error, ended, next: go_next, pos_ms, dur_ms, keep, sound, look, stats_line: Some(stats_line) }
 }
 
 /// The time and when the video ends, in the top right corner. This player has one speed.
@@ -3364,6 +3421,8 @@ fn run_interactive_ui(
                                 palette: theme::Palette::for_theme(state.theme, state.oled_true_black),
                                 buffer_mb: state.buffer_mb(),
                                 previews_ahead: false,
+                                stats_line: state.stats_line,
+                                source: info::Source::default(),
                                 start_buffer_sec: 0,
                                 audio_lang: 0,
                                 audio_output: state.audio_output,
@@ -3512,6 +3571,7 @@ fn run_interactive_ui(
                                 let mut screen = None;
                                 let mut source = String::new();
                                 let mut listed_mb = 0;
+                                let mut release = String::new();
                                 let mut played: Option<Choice> = None;
                                 let mut file_from = None;
                                 state.files.playing = None;
@@ -3525,6 +3585,7 @@ fn run_interactive_ui(
                                 if let AppAction::PlayFile(i, from_start) = &action {
                                     if let Some(f) = state.files.items.get(*i) {
                                         let key = state.files.key(f);
+                                        release = f.name.clone();
                                         let left_at = state.files.mark(&key).map_or(0, |m| m.pos_ms);
                                         file_from = Some(if *from_start { 0 } else { left_at });
                                         screen = Some(gfx::LoadingScreen::titled(&files::title(&f.name)));
@@ -3539,6 +3600,7 @@ fn run_interactive_ui(
                                     screen = Some(gfx::LoadingScreen::new(state.current_detail_meta()));
                                 }
                                 if let AppAction::PlayStream(i) = &action {
+                                    release = state.streams.get(*i).map_or_else(String::new, |s| s.title.clone());
                                     screen = Some(carry.take().unwrap_or_else(|| gfx::LoadingScreen::new(state.current_detail_meta())));
                                     if let Some(sc) = screen.as_mut() {
                                         sc.note = core::mem::take(&mut note);
@@ -3644,6 +3706,12 @@ fn run_interactive_ui(
                                     runtime_sec: if is_trailer { trailer::seconds() } else if file_from.is_some() { 0 } else { state.current_detail_meta().map_or(0, |m| runtime_secs(&m.runtime)) },
                                     keep: kept,
                                     previews_ahead: state.previews_ahead && !is_trailer,
+                                    stats_line: state.stats_line,
+                                    source: info::Source {
+                                        addon: if is_trailer { String::from("Trailer") } else if file_from.is_some() { String::from("USB drive") } else { source.clone() },
+                                        file: release.clone(),
+                                        drive: file_from.is_some() && !is_trailer,
+                                    },
                                     title: if file_from.is_none() && state.settings_skip { Some(state.title_ref()) } else { None },
                                     sub_links: if file_from.is_none() {
                                         let t = state.title_ref();
@@ -3680,7 +3748,7 @@ fn run_interactive_ui(
                                     state.start_over = false;
                                 }
                                 // A trailer leaves no trace, apart from changed sound settings.
-                                note_watched(fd, state, &played, &Watched { pos_ms: if is_trailer { 0 } else { r.pos_ms }, dur_ms: r.dur_ms, ended: r.ended, keep: &r.keep, sound: r.sound, look: r.look });
+                                note_watched(fd, state, &played, &Watched { pos_ms: if is_trailer { 0 } else { r.pos_ms }, dur_ms: r.dur_ms, ended: r.ended, keep: &r.keep, sound: r.sound, look: r.look, stats_line: r.stats_line.unwrap_or(state.stats_line) });
                                 if robot::active() {
                                     log_bytes(fd, format!("[robot] player closed: {} {}", r.status, r.error).as_bytes());
                                 }

@@ -329,10 +329,12 @@ static int http_stopped(const HttpCtx *h) { return h->abort_flag || g_open_cance
 
 /* recv() that notices Back and new jumps while the server is silent.
  * The socket times out every half second; 30 s of silence is an error. */
+static volatile int64_t g_net_bytes = 0;
 static ssize_t http_recv(int fd, void *buf, size_t n) {
     int64_t t0 = now_us();
     for (;;) {
         ssize_t r = recv(fd, buf, n, 0);
+        if (r > 0) g_net_bytes += r;
         if (r >= 0) return r;
         if (http_stopped(&g_http) || g_io_seek_wait) return -1;
         int64_t waited = now_us() - t0;
@@ -988,6 +990,8 @@ static volatile int64_t g_wall_anchor_time_us = -1;
 static volatile int     g_audio_clock_valid = 0;
 static int              g_drop_streak = 0;
 static int              g_dropped = 0;
+/* Since the app started, for the line of measurements. */
+static int              g_shown_all = 0, g_dropped_all = 0, g_stalls_all = 0;
 
 /* Handshake slot between video decode thread (producer) and main GPU thread (consumer).
  * Keeps borrowed pp_frame decoder memory alive until evo_agc_blit_yuv() finishes. */
@@ -2523,6 +2527,7 @@ static int refill_wait(void) {
     if (!g_refill) {
         if (ms >= 300 || full || now < g_bs_hold_until_us) return 0;
         g_refill = 1;
+        g_stalls_all++;
         g_refill_since_us = now;
         char b[96];
         snprintf(b, sizeof(b), "[engine] ran out of data: waiting for %d ms", g_refill_ms);
@@ -2873,6 +2878,37 @@ void nuvio_player_get_hud(char *buf, int cap) {
              vq_n, aq_n);
 }
 
+/* The same order as Stats in src/info.rs. */
+typedef struct {
+    int64_t net_bytes, file_bytes;
+    int32_t shown, dropped, stalls, buffer_ms, full, kbps, fps_milli, width, height, bits, dv_profile, hdr_file, hdr_out, hardware;
+} NuvioStats;
+
+void nuvio_player_stats(NuvioStats *o) {
+    memset(o, 0, sizeof(*o));
+    o->net_bytes = g_net_bytes;
+    o->file_bytes = g_http.content_len;
+    o->shown = g_shown_all;
+    o->dropped = g_dropped_all;
+    o->stalls = g_stalls_all;
+    int full = 0;
+    o->buffer_ms = nuvio_player_buffered_ms(&full);
+    o->full = full;
+    if (!g_fmt || g_vidx < 0) return;
+    if (g_queues_inited && o->buffer_ms > 1000) o->kbps = (int32_t)((int64_t)g_vq.bytes * 8 / o->buffer_ms);
+    const AVStream *st = g_fmt->streams[g_vidx];
+    AVRational r = st->avg_frame_rate.num > 0 && st->avg_frame_rate.den > 0 ? st->avg_frame_rate : st->r_frame_rate;
+    if (r.num > 0 && r.den > 0) o->fps_milli = (int32_t)(((int64_t)r.num * 1000 + r.den / 2) / r.den);
+    o->width = g_stream_w;
+    o->height = g_stream_h;
+    o->bits = st->codecpar->bits_per_raw_sample;
+    o->dv_profile = g_dv_profile;
+    o->hdr_file = g_stream_color_trc;
+    o->hdr_out = evo_agc_runtime_hdr_output_active();
+    o->hardware = g_vdec_backend == EVO_VDEC_BACKEND_NATIVE;
+}
+const char *nuvio_player_codec(void) { return g_vcodec_name; }
+
 /* The picture's own label first, then what the file says. */
 static int picture_space(const pp_frame *f) {
     return f->color_space != AVCOL_SPC_UNSPECIFIED ? f->color_space : g_stream_color_space;
@@ -3025,6 +3061,7 @@ int nuvio_player_present_tick(const uint32_t *osd_argb, int osd_w, int osd_h, in
             /* Video frame > 90ms late: drop it to catch up to audio (cap 4 drops in a row) */
             g_drop_streak++;
             g_dropped++;
+            g_dropped_all++;
             g_frame_ready = 0;
             pthread_cond_signal(&g_frame_cv_consumed);
             pthread_mutex_unlock(&g_frame_mtx);
@@ -3093,7 +3130,7 @@ int nuvio_player_present_tick(const uint32_t *osd_argb, int osd_w, int osd_h, in
         if (frm.dovi) { g_last_dovi = g_ready_dovi; g_last_frame.dovi = &g_last_dovi; }
         g_last_valid = 1;
     }
-    if (!preview) g_presented_serial = g_ready_serial;
+    if (!preview) { g_presented_serial = g_ready_serial; g_shown_all++; }
     g_last_present_us = now_us();
 
     if (!preview && fpts != INT64_MIN && fpts >= 0) {
