@@ -913,6 +913,13 @@ static PktQueue         g_aq;
 static int              g_queues_inited = 0;
 /* User buffer size (32 = stock limits, applied at the next open). */
 static int              g_buffer_mb = 32;
+/* Ran out of data: collect some seconds before going on, instead of playing every
+ * bit as it comes in and stopping again. */
+#define REFILL_MIN_MS 2000
+#define REFILL_MAX_MS 8000
+static volatile int g_refill = 0;
+static int          g_refill_ms = REFILL_MIN_MS;
+static int64_t      g_refill_since_us = 0;
 
 static pthread_t        g_demux_th;
 static pthread_t        g_audio_th;
@@ -1564,7 +1571,7 @@ static void *audio_thread_fn(void *arg) {
             }
         }
 
-        if (g_paused) {
+        if (g_paused || g_refill) {
             if (g_audio_h >= 0) sceAudioOutOutput(g_audio_h, silence);
             else usleep(20000);
             continue;
@@ -2254,6 +2261,8 @@ int nuvio_player_open(const char *url, int user_id) {
     g_hdr_check_us = 0;
     g_last_present_us = now_us();
     reset_clocks_for_pos(0);
+    g_refill = 0;
+    g_refill_ms = REFILL_MIN_MS;
 
     pthread_attr_t attr;
     pthread_attr_init(&attr);
@@ -2378,6 +2387,28 @@ int nuvio_player_buffered_ms(int *full) {
     }
     if (full) *full = is_full;
     return ms > 600000 ? 600000 : (int)ms;
+}
+
+/* 1 while picture and sound wait for the buffer. */
+static int refill_wait(void) {
+    int64_t now = now_us();
+    if (g_paused || g_seek_req || g_eof_reached || g_presented_serial != g_seek_serial) { g_refill = 0; return 0; }
+    if (!g_refill && now - g_last_present_us < 400000LL) return 0;
+    int full = 0, ms = nuvio_player_buffered_ms(&full);
+    if (!g_refill) {
+        if (ms >= 300 || full || now < g_bs_hold_until_us) return 0;
+        g_refill = 1;
+        g_refill_since_us = now;
+        char b[96];
+        snprintf(b, sizeof(b), "[engine] ran out of data: waiting for %d ms", g_refill_ms);
+        elog(b);
+    }
+    if (ms < g_refill_ms && !full && now - g_refill_since_us < 30000000LL) return 1;
+    /* It happened again: ask for more the next time. */
+    if (g_refill_ms < REFILL_MAX_MS) g_refill_ms *= 2;
+    g_refill = 0;
+    g_wall_anchor_pts_us = -1;
+    return 0;
 }
 
 int nuvio_player_seek_rel(int delta_sec) {
@@ -2776,8 +2807,9 @@ int nuvio_player_present_tick(const uint32_t *osd_argb, int osd_w, int osd_h, in
         osd_pending = 1;
     }
 
+    int refill = refill_wait();
     pthread_mutex_lock(&g_frame_mtx);
-    int have = g_frame_ready;
+    int have = g_frame_ready && !refill;
     if (!have) {
         pthread_mutex_unlock(&g_frame_mtx);
         if (nuvio_player_ended()) return -1;

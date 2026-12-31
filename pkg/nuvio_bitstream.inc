@@ -219,7 +219,7 @@ static void bs_play(void) {
         }
         if (bs_adopt_track()) break;
 
-        if (g_paused || now_us() < g_bs_hold_until_us) {
+        if (g_paused || g_refill || now_us() < g_bs_hold_until_us) {
             if (!was_paused) {
                 /* Never stop halfway a burst. The next packet sets the time again. */
                 pk.len = 0;
