@@ -2129,11 +2129,7 @@ fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pale
         let mut cx = row_x;
         // Scroll horizontal LazyRow to keep focused column visible.
         let visible_cols = ((root_r() + 100 - row_x + item_gap) / (card_w + item_gap)).max(1);
-        let first_col = if state.home_col >= visible_cols {
-            state.home_col + 1 - visible_cols
-        } else {
-            0
-        };
+        let first_col = (state.home_col_of(ri) + 1).saturating_sub(visible_cols);
         let mut drew_any = false;
         for ci in first_col..row.indices.len() {
             if cx + card_w > lw() + dp(48.0) {
@@ -2201,6 +2197,7 @@ fn prepare_home(state: &AppState, images: &mut ImageStore) {
     // The last one asked for comes first.
     for r in (row..(row + 4).min(state.home_rows.len())).rev() {
         let wide = state.home_rows[r].key.contains("continue");
+        let col = state.home_col_of(r);
         for c in (col.saturating_sub(6)..col + 8).rev() {
             if let Some(m) = title(r, c) {
                 let key = if wide { landscape_key(images, m) } else { poster_key(images, m) };
@@ -2208,7 +2205,7 @@ fn prepare_home(state: &AppState, images: &mut ImageStore) {
             }
         }
     }
-    for (r, c) in [(row.wrapping_sub(1), col), (row, col.wrapping_sub(1)), (row + 1, col), (row, col + 1)] {
+    for (r, c) in [(row.wrapping_sub(1), state.home_col_of(row.wrapping_sub(1))), (row, col.wrapping_sub(1)), (row + 1, state.home_col_of(row + 1)), (row, col + 1)] {
         if let Some(m) = title(r, c) {
             images.prepare(if m.background.is_empty() { &m.poster } else { &m.background });
             images.prepare(&m.logo);

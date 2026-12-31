@@ -749,6 +749,8 @@ pub struct AppState {
     pub home_rows: Vec<HomeRowData>,
     pub home_row: usize,
     pub home_col: usize,
+    /// Where the other rows were left, by their key. A row that is not here starts at its first title.
+    home_places: Vec<(String, usize)>,
     pub hero_idx: usize,
 
     /// Usable catalogs of the enabled add-ons, and the Home row each one filled.
@@ -992,6 +994,7 @@ impl AppState {
             home_rows: rows,
             home_row: 0,
             home_col: 0,
+            home_places: Vec::new(),
             hero_idx: 0,
             discover_type_filter: 0,
             discover_genre_idx: 0,
@@ -1957,6 +1960,7 @@ impl AppState {
         match key {
             NavKey::Left if self.library_idx % cols == 0 => self.open_sidebar(3),
             NavKey::Left => self.library_idx -= 1,
+            NavKey::Right if self.library_idx % cols == cols - 1 => {}
             NavKey::Right => self.library_idx = (self.library_idx + 1).min(view.len() - 1),
             NavKey::Up if self.library_idx < cols => self.library_filter = Some(0),
             NavKey::Up => self.library_idx -= cols,
@@ -2640,6 +2644,7 @@ impl AppState {
         self.account_focus = 0;
         self.home_row = 0;
         self.home_col = 0;
+        self.home_places.clear();
         self.focus_screen(Screen::Home);
     }
 
@@ -2761,6 +2766,29 @@ impl AppState {
         self.sidebar_idx = idx;
     }
 
+    /// The title a row stands on.
+    pub fn home_col_of(&self, row: usize) -> usize {
+        if row == self.home_row {
+            return self.home_col;
+        }
+        let key = self.home_rows.get(row).map_or("", |r| r.key.as_str());
+        self.home_places.iter().find(|p| p.0 == key).map_or(0, |p| p.1).min(self.home_row_len(row).saturating_sub(1))
+    }
+
+    /// To another row: each one keeps its own place.
+    fn home_go(&mut self, row: usize) {
+        if row == self.home_row || row >= self.home_rows.len() {
+            return;
+        }
+        let col = self.home_col_of(row);
+        if let Some(key) = self.home_rows.get(self.home_row).map(|r| r.key.clone()) {
+            self.home_places.retain(|p| p.0 != key);
+            self.home_places.push((key, self.home_col));
+        }
+        self.home_row = row;
+        self.home_col = col;
+    }
+
     fn handle_home(&mut self, key: NavKey) -> AppAction {
         let row_len = self.home_row_len(self.home_row);
         match key {
@@ -2778,20 +2806,10 @@ impl AppState {
                 }
             }
             NavKey::Up => {
-                self.home_row = self.home_row.saturating_sub(1);
-                let nl = self.home_row_len(self.home_row);
-                if nl > 0 {
-                    self.home_col = self.home_col.min(nl - 1);
-                }
+                self.home_go(self.home_row.saturating_sub(1));
             }
             NavKey::Down => {
-                if self.home_row + 1 < self.home_rows.len() {
-                    self.home_row += 1;
-                    let nl = self.home_row_len(self.home_row);
-                    if nl > 0 {
-                        self.home_col = self.home_col.min(nl - 1);
-                    }
-                }
+                self.home_go(self.home_row + 1);
             }
             NavKey::Select if self.home_rows.is_empty() => {}
             NavKey::Select => {
@@ -2803,13 +2821,9 @@ impl AppState {
             NavKey::PrevPage | NavKey::NextPage => {
                 // Nuvio Modern home: L1/R1 jump rows like fast vertical paging.
                 if key == NavKey::NextPage {
-                    if self.home_row + 1 < self.home_rows.len() {
-                        self.home_row += 1;
-                        self.home_col = 0;
-                    }
-                } else if self.home_row > 0 {
-                    self.home_row -= 1;
-                    self.home_col = 0;
+                    self.home_go(self.home_row + 1);
+                } else {
+                    self.home_go(self.home_row.saturating_sub(1));
                 }
             }
             NavKey::Back => {
@@ -2884,6 +2898,8 @@ impl AppState {
                     self.discover_idx -= 1;
                 }
             }
+            // The next line is below, not to the right.
+            NavKey::Right if self.discover_idx % cols == cols - 1 => {}
             NavKey::Right => {
                 if self.discover_idx + 1 < filtered.len() {
                     self.discover_idx += 1;
@@ -2910,6 +2926,9 @@ impl AppState {
                     }
                 } else if self.discover_has_more && !self.discover_loading {
                     return AppAction::LoadMoreDiscover;
+                } else if self.discover_idx / cols < filtered.len().saturating_sub(1) / cols {
+                    // The last line can be shorter than the one above it.
+                    self.discover_idx = filtered.len() - 1;
                 }
             }
             NavKey::Select => {

@@ -653,6 +653,25 @@ fn test_feeds() {
     // The same add-ons again: nothing disappears. One goes away: only its rows do.
     next.set_catalogs(list.clone());
     assert_eq!((next.home_rows.len(), next.home_col), (st.home_rows.len(), 2));
+    // Every row has its own place: a new one starts at its first title, and one seen before is where it was.
+    {
+        let mut s = AppState::new();
+        s.set_catalogs(list.clone());
+        s.home_saved(&saved);
+        s.screen = Screen::Home;
+        s.sidebar_focused = false;
+        (s.home_row, s.home_col) = (0, 0);
+        for k in [NavKey::Right, NavKey::Right, NavKey::Down] {
+            s.handle_key(k);
+        }
+        assert_eq!((s.home_row, s.home_col, s.home_col_of(0)), (1, 0, 2));
+        for k in [NavKey::Right, NavKey::Up] {
+            s.handle_key(k);
+        }
+        assert_eq!((s.home_row, s.home_col, s.home_col_of(1)), (0, 2, 1));
+        s.handle_key(NavKey::NextPage);
+        assert_eq!((s.home_row, s.home_col), (1, 1));
+    }
     next.set_catalogs(list[..1].to_vec());
     assert!(next.home_slots.len() == 1 && next.home_rows.iter().filter(|r| r.key.starts_with("addon")).count() == 1);
     assert!(feed::rows_from_json(b"{\"rows\":[{\"row\":3},7").is_empty());
@@ -675,6 +694,14 @@ fn test_feeds() {
     assert_eq!(st.handle_key(NavKey::Right), AppAction::None);
     st.discover_result(Some(&previews(1000, 50, "movie")));
     assert!(!st.discover_has_more && st.discover_items.len() == 50);
+    // Right stops at the edge, and Down reaches a last line that is shorter.
+    let cols = st.discover_columns();
+    st.discover_idx = cols - 1;
+    st.handle_key(NavKey::Right);
+    assert_eq!(st.discover_idx, cols - 1);
+    st.discover_idx = 49 / cols * cols - 1;
+    st.handle_key(NavKey::Down);
+    assert_eq!(st.discover_idx, 49);
     // Pick the third catalog: its genre is required, so the first one is used.
     st.discover_idx = 0;
     for k in [NavKey::Up, NavKey::Right, NavKey::Select, NavKey::Down, NavKey::Select] { st.handle_key(k); }
