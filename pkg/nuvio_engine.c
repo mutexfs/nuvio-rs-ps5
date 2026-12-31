@@ -2879,20 +2879,67 @@ void nuvio_player_get_hud(char *buf, int cap) {
 
 /* The same order as Stats in src/info.rs. */
 typedef struct {
-    int64_t net_bytes, file_bytes;
+    int64_t net_bytes, file_bytes, ahead_bytes;
     int32_t dropped, buffer_ms, full, kbps, fps_milli, width, height, bits, dv_profile, hdr_file, hdr_out, hardware;
 } NuvioStats;
 
-void nuvio_player_stats(NuvioStats *o) {
+/* The helper downloads the film and has more of it ready than the player: it is asked for both.
+ * On a thread of its own, for the picture must not wait for the answer. */
+static volatile int64_t g_helper_down = -1, g_helper_ahead = 0;
+static int g_helper_busy = 0;
+
+static void *helper_ask(void *arg) {
+    int port = (int)(intptr_t)arg;
+    char buf[1024];
+    int got = 0;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd >= 0) {
+        struct timeval tv = { .tv_sec = 1, .tv_usec = 0 };
+        (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        struct sockaddr_in sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sin_len = sizeof(sa);
+        sa.sin_family = AF_INET;
+        sa.sin_port = htons((uint16_t)port);
+        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int n = snprintf(buf, sizeof(buf), "GET /ahead HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n\r\n", port);
+        if (connect_soon(fd, &sa) == 0 && send(fd, buf, (size_t)n, 0) == n) {
+            ssize_t r;
+            while (got < (int)sizeof(buf) - 1 && (r = recv(fd, buf + got, sizeof(buf) - 1 - (size_t)got, 0)) > 0) got += (int)r;
+        }
+        close(fd);
+    }
+    buf[got] = 0;
+    const char *a = strstr(buf, "\"ahead\":"), *d = strstr(buf, "\"down\":");
+    g_helper_ahead = a && d ? strtoll(a + 8, NULL, 10) : 0;
+    g_helper_down = a && d ? strtoll(d + 7, NULL, 10) : -1;
+    __atomic_store_n(&g_helper_busy, 0, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+/* `helper`: count what the helper downloads, not what the player takes from it. The answer is the one from
+ * the call before. */
+void nuvio_player_stats(NuvioStats *o, int helper) {
     memset(o, 0, sizeof(*o));
-    o->net_bytes = g_net_bytes;
+    o->net_bytes = helper ? g_helper_down : g_net_bytes;
+    o->ahead_bytes = helper ? g_helper_ahead : 0;
+    if (helper && g_http.port > 0 && !__atomic_exchange_n(&g_helper_busy, 1, __ATOMIC_ACQUIRE)) {
+        pthread_t th;
+        pthread_attr_t at;
+        pthread_attr_init(&at);
+        pthread_attr_setstacksize(&at, 128 * 1024);
+        pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&th, &at, helper_ask, (void *)(intptr_t)g_http.port) != 0) __atomic_store_n(&g_helper_busy, 0, __ATOMIC_RELEASE);
+        pthread_attr_destroy(&at);
+    }
     o->file_bytes = g_http.content_len;
     o->dropped = g_dropped_all;
     int full = 0;
     o->buffer_ms = nuvio_player_buffered_ms(&full);
     o->full = full;
     if (!g_fmt || g_vidx < 0) return;
-    if (g_queues_inited && o->buffer_ms > 1000) o->kbps = (int32_t)((int64_t)g_vq.bytes * 8 / o->buffer_ms);
+    if (g_queues_inited && o->buffer_ms > 1000) o->kbps = (int32_t)((int64_t)(g_vq.bytes + (g_has_audio ? g_aq.bytes : 0)) * 8 / o->buffer_ms);
     const AVStream *st = g_fmt->streams[g_vidx];
     AVRational r = st->avg_frame_rate.num > 0 && st->avg_frame_rate.den > 0 ? st->avg_frame_rate : st->r_frame_rate;
     if (r.num > 0 && r.den > 0) o->fps_milli = (int32_t)(((int64_t)r.num * 1000 + r.den / 2) / r.den);

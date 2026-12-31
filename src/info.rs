@@ -9,13 +9,16 @@ use alloc::vec::Vec;
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Stats {
+    /// Below 0: not known.
     pub net_bytes: i64,
     pub file_bytes: i64,
+    /// Ready in the helper, behind what the player has itself.
+    pub ahead_bytes: i64,
     pub dropped: i32,
     pub buffer_ms: i32,
     /// Nothing more fits, or the file has ended.
     pub full: i32,
-    /// Of the video that is waiting to be shown.
+    /// Of the picture and sound that wait for their turn.
     pub kbps: i32,
     /// Pictures per 1000 s, as the file says.
     pub fps_milli: i32,
@@ -63,7 +66,9 @@ pub struct Meter {
     from: Option<Stats>,
     last: Stats,
     at: i64,
-    net: i64,
+    /// Time and bytes of the last seconds: it comes in blocks.
+    seen: Vec<(i64, i64)>,
+    kbps: i64,
     dropped_at: i64,
 }
 
@@ -72,13 +77,22 @@ impl Meter {
         if self.from.is_none() {
             self.from = Some(*s);
         } else {
-            let ms = (now - self.at).max(1);
-            let net = (s.net_bytes - self.last.net_bytes).max(0) * 8 / ms;
-            // It comes in blocks: a little smoother.
-            self.net = if self.net == 0 { net } else { (self.net * 2 + net) / 3 };
             if s.dropped != self.last.dropped {
                 self.dropped_at = now;
             }
+        }
+        // A counter that goes back is a helper that started again.
+        if s.net_bytes < 0 || self.seen.last().map_or(false, |l| s.net_bytes < l.1) {
+            self.seen.clear();
+        }
+        if s.net_bytes >= 0 {
+            if self.seen.len() > 5 {
+                self.seen.remove(0);
+            }
+            self.seen.push((now, s.net_bytes));
+        }
+        if s.kbps > 0 {
+            self.kbps = s.kbps as i64;
         }
         self.last = *s;
         self.at = now;
@@ -94,8 +108,13 @@ impl Meter {
         if s.kbps > 0 {
             out.push(item("BITRATE", rate(s.kbps as i64)));
         }
-        out.push(item(if drive { "DRIVE" } else { "NET" }, rate(self.net)));
-        out.push(Item { label: "BUFFER", value: format!("{} s", s.buffer_ms / 1000), bad: s.full == 0 && s.buffer_ms < 5000 });
+        if let (Some(a), Some(b)) = (self.seen.first(), self.seen.last()) {
+            if b.0 > a.0 {
+                out.push(item(if drive { "DRIVE" } else { "NET" }, rate((b.1 - a.1) * 8 / (b.0 - a.0))));
+            }
+        }
+        let ready = s.buffer_ms as i64 + if self.kbps > 0 { s.ahead_bytes * 8 / self.kbps } else { 0 };
+        out.push(Item { label: "BUFFER", value: format!("{} s", ready / 1000), bad: s.full == 0 && ready < 5000 });
         out
     }
 }

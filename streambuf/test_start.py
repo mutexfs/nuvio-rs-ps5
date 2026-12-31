@@ -86,6 +86,14 @@ for _ in range(5): urllib.request.urlopen(urllib.request.Request(link(2) + "&pee
 time.sleep(1); n = len(REQS)
 urllib.request.urlopen(urllib.request.Request(link(2) + "&peek=1", headers={"Range": "bytes=59000000-59400000"})).read(); assert len(REQS) == n
 print("PASS looking at other places")
+# What the player shows: the speed of the line, and what is ready in front of the reader.
+import json
+ask = lambda: json.load(urllib.request.urlopen("http://127.0.0.1:8787/ahead", timeout=5))
+a = ask(); r = urllib.request.urlopen(urllib.request.Request(link(3), headers={"Range": "bytes=20000000-"})); r.read(24_000_000); time.sleep(4)
+b = ask(); print("ready %.0f MB, downloaded %.0f MB" % (b["ahead"] / 1e6, (b["down"] - a["down"]) / 1e6))
+assert 16e6 < b["ahead"] < 51e6 and b["down"] - a["down"] > 24e6 + b["ahead"]; r.close()
+r = urllib.request.urlopen(urllib.request.Request(link(3), headers={"Range": "bytes=118000000-"})); r.read(); r.close(); assert ask()["ahead"] < 4e6
+print("PASS what is ready")
 p.terminate(); time.sleep(1)
 out = open("/tmp/sb.out").read()
 print("PASS" if not bad else "FAIL %d" % bad, "opening like the player | memory:", "clean" if "ERROR" not in out and "runtime error" not in out else out[-1500:])

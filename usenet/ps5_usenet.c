@@ -3,6 +3,7 @@
  *
  * Endpoints:
  *   GET  /health
+ *   GET  /ahead   what is ready in front of the reader, and what was downloaded so far
  *   POST /nzb          (raw NZB XML body -> returns stream_url)
  *   GET  /stream/<id>  (HEAD & Range: bytes=a-b, multi-conn NNTP prefetch + RAM LRU cache)
  *        ?peek=1: a look at another place. The reader's own pieces go first.
@@ -49,7 +50,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define UN_VERSION      "0.8.4"
+#define UN_VERSION      "0.8.5"
 #define UN_PORT         8788
 #define UN_CONF_PATH    "/data/usenet/config.json"
 #define UN_LOG_PATH     "/data/usenet/usenet.log"
@@ -79,6 +80,7 @@ static uint64_t g_requests = 0;
 static uint64_t g_articles_ok = 0;
 static uint64_t g_articles_err = 0;
 static uint64_t g_bytes_served = 0;
+static uint64_t g_down = 0; /* from the news server, while it arrives */
 
 /* ---------- Config (never prints user/pass or API keys) ---------- */
 typedef struct {
@@ -448,12 +450,14 @@ static ssize_t unconn_recv_some(void *ctx, void *buf, size_t len) {
             if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
             if (rc == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) return 0;
             if (rc < 0) return -1;
+            __atomic_fetch_add(&g_down, (uint64_t)rc, __ATOMIC_RELAXED);
             return (ssize_t)rc;
         }
     }
     for (;;) {
         ssize_t n = recv(c->fd, buf, len, 0);
         if (n < 0 && errno == EINTR) continue;
+        if (n > 0) __atomic_fetch_add(&g_down, (uint64_t)n, __ATOMIC_RELAXED);
         return n;
     }
 }
@@ -1009,6 +1013,10 @@ static int prefetch_ahead(void) {
     return n < 4 ? 4 : n;
 }
 
+/* Where the film is read. g_cache_mu. */
+static char g_at_id[32];
+static size_t g_at_vol, g_at_seg;
+
 /* What the reader will need next. Few at first: after a jump the start counts, and the next jump may be near. */
 static void schedule_seg_prefetch(const char *nzb_id, const Volume *vols, size_t nvols, size_t vol, size_t seg, uint64_t reader, int run) {
     /* All pieces share one line: the more at once, the later the first one is here. */
@@ -1018,6 +1026,9 @@ static void schedule_seg_prefetch(const char *nzb_id, const Volume *vols, size_t
     else if (run >= 4) ahead *= 2;
     uint64_t bytes = 0;
     pthread_mutex_lock(&g_cache_mu);
+    snprintf(g_at_id, sizeof(g_at_id), "%s", nzb_id);
+    g_at_vol = vol;
+    g_at_seg = seg;
     for (int k = 0; k <= ahead && bytes < UN_AHEAD_BYTES; k++) {
         const NzbSegment *sg = &vols[vol].file->segments[seg];
         if (seg_queue(nzb_id, VOL_SEG(vol, seg), sg, reader) < 0) break;
@@ -2167,7 +2178,7 @@ static void *handle_client(void *arg) {
         return NULL;
     }
 
-    if (strcmp(target, "/health") != 0 && strcmp(target, "/warm") != 0) {
+    if (strcmp(target, "/health") != 0 && strcmp(target, "/warm") != 0 && strcmp(target, "/ahead") != 0) {
         un_log("req %s %s", method, target);
     }
 
@@ -2200,6 +2211,32 @@ static void *handle_client(void *arg) {
             (unsigned long long)g_requests, (unsigned long long)g_articles_ok,
             (unsigned long long)g_articles_err, (unsigned long long)g_bytes_served);
         pthread_mutex_unlock(&g_stat_mu);
+        send_json(cfd, 200, "OK", json);
+        close(cfd);
+        return NULL;
+    }
+
+    if (strcmp(target, "/ahead") == 0) {
+        uint64_t ready = 0;
+        pthread_mutex_lock(&g_cache_mu);
+        /* Without the piece that is being read. */
+        size_t vol = g_at_vol, seg = g_at_seg + 1;
+        while (g_at_id[0]) {
+            int i = slot_find(g_at_id, VOL_SEG(vol, seg));
+            if (i < 0 && seg > 0) { /* on in the next part? */
+                vol++;
+                seg = 0;
+                continue;
+            }
+            if (i < 0 || (g_cache[i].state != SEG_HERE && g_cache[i].state != SEG_LOADING)) break;
+            ready += g_cache[i].len;
+            if (g_cache[i].state != SEG_HERE) break;
+            seg++;
+        }
+        pthread_mutex_unlock(&g_cache_mu);
+        char json[96];
+        snprintf(json, sizeof(json), "{\"ahead\":%llu,\"down\":%llu}", (unsigned long long)ready,
+                 (unsigned long long)__atomic_load_n(&g_down, __ATOMIC_RELAXED));
         send_json(cfd, 200, "OK", json);
         close(cfd);
         return NULL;

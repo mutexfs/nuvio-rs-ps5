@@ -103,6 +103,14 @@ for lap in range(3):
     rows[lap] = (a, b, c, d)
     print("%s play: first %.2f, 0.3 MB %.2f, 2 MB %.2f, 20 MB %.2f s | jump: %.2f, %.2f, %.2f, %.2f s | next jumps to 2 MB: %.2f, %.2f s" % (("first start," if lap == 0 else "again,      "), *a, *b, c[1], d[1]), flush=True)
 
+# What the player shows: the speed of the line, and what is ready in front of the reader.
+ask = lambda: json.load(urllib.request.urlopen(B + "/ahead", timeout=5))
+a = ask(); url2 = json.load(urllib.request.urlopen(urllib.request.Request(B + "/nzb", nzb.replace(b"film.mkv", b"other.mkv"), method="POST")))["stream_url"]
+r, _ = read(url2, 0, (20,)); time.sleep(3); b = ask(); r.close()
+print("ready %.0f MB, downloaded %.0f MB" % (b["ahead"] / 1e6, (b["down"] - a["down"]) / 1e6), flush=True)
+assert 5e6 < b["ahead"] < 40e6 and b["down"] - a["down"] > 5e6
+print("PASS what is ready", flush=True)
+
 # Looks at other places while the film is read at 6 MB/s.
 def watch(at, looks):
     gaps, times, stop = [], [], []

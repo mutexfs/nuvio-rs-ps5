@@ -102,7 +102,7 @@ extern "C" {
     fn nuvio_preview_find(ms: i64, off: *mut i64) -> c_int;
     fn nuvio_player_row(quads: *const gpu_ui::Quad, back: c_int, n: c_int);
     fn nuvio_row_init() -> c_int;
-    fn nuvio_player_stats(out: *mut info::Stats);
+    fn nuvio_player_stats(out: *mut info::Stats, helper: c_int);
     fn nuvio_player_codec() -> *const c_char;
     fn evo_agc_runtime_read_scanout(bgra: *mut u32, w: c_int, h: c_int);
     fn nuvio_ui_texture(id: u32, argb: *const u32, w: c_int, h: c_int, white: c_int) -> c_int;
@@ -3064,8 +3064,12 @@ unsafe fn run_playback_loop(
 
         if now - hud_at > 1000 {
             hud_at = now;
-            nuvio_player_stats(&mut stats);
+            nuvio_player_stats(&mut stats, (stats_line && !prefs.source.drive) as c_int);
             meter.step(&stats, now);
+            if stats_line && robot::active() {
+                let words: Vec<String> = meter.line(prefs.source.drive).iter().map(|i| format!("{} {}{}", i.label, i.value, if i.bad { "!" } else { "" })).collect();
+                log_bytes(fd, format!("[stats] {} (player {} ms, helper {} MB)", words.join(" | "), stats.buffer_ms, stats.ahead_bytes >> 20).as_bytes());
+            }
             dirty |= stats_line || info_open;
             nuvio_player_get_hud(hud_buf.as_mut_ptr() as *mut c_char, hud_buf.len() as c_int);
             let first = hud.is_empty();

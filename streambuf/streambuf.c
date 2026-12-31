@@ -9,6 +9,7 @@
  *
  * Endpoints:
  *   GET  /health
+ *   GET  /ahead   what is ready in front of the reader, and what was downloaded so far
  *   GET  /proxy?url=https%3A%2F%2F...&conns=6   (supports HEAD & Range: bytes=a-b)
  *        &peek=1: a look at another place, up to 4 MiB. The reader's own downloads go on, and
  *                 both together keep to `conns`. peek=2: only while the reader downloads nothing.
@@ -50,7 +51,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define SB_VERSION        "0.8.6"
+#define SB_VERSION        "0.8.7"
 #define SB_PORT           8787
 #define SB_CHUNK_SIZE     (2u * 1024u * 1024u)   /* 2 MiB aligned chunks */
 #define SB_CACHE_SLOTS    64                     /* 64 * 2 MiB = 128 MiB RAM cache */
@@ -79,6 +80,7 @@ static uint64_t g_cache_hits = 0;
 static uint64_t g_cache_misses = 0;
 static uint64_t g_bytes_served = 0;
 static uint64_t g_upstream_bytes = 0;
+static uint64_t g_down = 0; /* the same, but while it arrives */
 static uint64_t g_errors = 0;
 static uint64_t g_conn_new = 0, g_conn_again = 0;
 
@@ -1072,6 +1074,7 @@ static int fetch_once(const ParsedUrl *orig, int64_t start, int64_t end, Sink *s
                 break;
             }
             if (n == 0) break;
+            __atomic_fetch_add(&g_down, (uint64_t)n, __ATOMIC_RELAXED);
             got += (size_t)n;
             if (got - told >= 65536u || got == want || (size_t)n == room) {
                 told = got;
@@ -1196,6 +1199,7 @@ static const FetchJob *g_lane_wait[SB_LANE_WAITERS];
 /* Under g_cache_mu. */
 static volatile uint64_t g_jump = 0;
 static int64_t g_jump_at = -1, g_jump_from = 0;
+static char g_jump_url[SB_URL_MAX]; /* of the film that is read */
 
 static int lane_is_next(const FetchJob *job) {
     for (int i = 0; i < SB_LANE_WAITERS; i++) {
@@ -1317,6 +1321,7 @@ static void schedule_locked(const ParsedUrl *u, int64_t first, int64_t total_siz
         g_jump_from = first;
     }
     g_jump_at = first;
+    snprintf(g_jump_url, sizeof(g_jump_url), "%s", u->raw);
     int64_t run = first - g_jump_from;
     int64_t ahead = first + (run < 1 ? 6 : run < 6 ? 14 : SB_AHEAD);
     if (ahead > total_chunks) ahead = total_chunks;
@@ -2226,6 +2231,25 @@ static void *handle_client(void *arg) {
             (unsigned long long)g_upstream_bytes,
             (unsigned long long)g_errors);
         pthread_mutex_unlock(&g_stat_mu);
+        send_json(cfd, 200, "OK", body);
+        close(cfd);
+        return NULL;
+    }
+
+    if (strcmp(target, "/ahead") == 0) {
+        uint64_t ready = 0;
+        pthread_mutex_lock(&g_cache_mu);
+        /* Without the chunk that is being read: how much of it is left is not known here. */
+        for (int64_t ci = g_jump_at + 1; g_jump_at >= 0; ci++) {
+            int i = cache_find(g_jump_url, ci);
+            if (i < 0 || g_cache[i].failed) break;
+            ready += g_cache[i].len;
+            if (!g_cache[i].valid) break;
+        }
+        pthread_mutex_unlock(&g_cache_mu);
+        char body[96];
+        snprintf(body, sizeof(body), "{\"ahead\":%llu,\"down\":%llu}", (unsigned long long)ready,
+                 (unsigned long long)__atomic_load_n(&g_down, __ATOMIC_RELAXED));
         send_json(cfd, 200, "OK", body);
         close(cfd);
         return NULL;
