@@ -960,6 +960,16 @@ static int              g_ready_serial = 0;
 static pp_frame         g_ready_frame;
 static evo_dovi_params  g_ready_dovi;
 static int              g_ready_has_dovi = 0;
+/* The software decoder reuses its pictures, so hold on to the ones in use. */
+static AVFrame         *g_ready_av = NULL;   /* belongs to g_ready_frame */
+static AVFrame         *g_last_av = NULL;    /* on screen, main thread only */
+
+static void hold_picture(AVFrame **slot, const AVFrame *src) {
+    if (!*slot) *slot = av_frame_alloc();
+    if (!*slot) return;
+    av_frame_unref(*slot);
+    if (src && src->buf[0]) (void)av_frame_ref(*slot, src);
+}
 
 /* Optional software fallback converter for rare r==2 non-mappable frames */
 static struct SwsContext *g_sws_fb = NULL;
@@ -1724,6 +1734,7 @@ static int map_sws_fallback_frame(AVFrame *avf, pp_frame *out) {
 /* Hands a picture to the screen. g_frame_mtx held. */
 static void publish_frame(const pp_frame *frm, int serial, int preview) {
     g_ready_frame = *frm;
+    hold_picture(&g_ready_av, (const AVFrame *)evo_vdec_ffmpeg_avframe(g_vdec));
     if (frm->dovi && frm->dovi_size == sizeof(evo_dovi_params)) {
         memcpy(&g_ready_dovi, frm->dovi, sizeof(evo_dovi_params));
         g_ready_has_dovi = 1;
@@ -1913,6 +1924,8 @@ void nuvio_player_close(void) {
         sceAudioOutClose(g_audio_h);
         g_audio_h = -1;
     }
+    av_frame_free(&g_ready_av);
+    av_frame_free(&g_last_av);
     if (g_vdec) { evo_vdec_close(g_vdec); g_vdec = NULL; }
     if (g_actx) { avcodec_free_context(&g_actx); }
     if (g_fmt)  { avformat_close_input(&g_fmt); }
@@ -2846,6 +2859,11 @@ int nuvio_player_present_tick(const uint32_t *osd_argb, int osd_w, int osd_h, in
         }
     }
     g_drop_streak = 0;
+    /* A jump may flush the decoder while this picture is being drawn. */
+    if (g_vdec_backend != EVO_VDEC_BACKEND_NATIVE) {
+        g_last_valid = 0;
+        hold_picture(&g_last_av, g_ready_av);
+    }
 
     pthread_mutex_unlock(&g_frame_mtx);
 
@@ -2872,10 +2890,11 @@ int nuvio_player_present_tick(const uint32_t *osd_argb, int osd_w, int osd_h, in
     /* Blit decoded frame directly via RDNA2 GPU shader (zero CPU pixel conversion!) */
     int brc = draw_picture(&frm, trc, osd_argb, osd_w, osd_h, show_osd, osd_pending);
     if (brc == 0) osd_pending = 0;
-    /* The decoder's own pictures stay in place for several frames, and so does the
-     * converted copy; the software decoder's do not. */
+    /* The hardware decoder's pictures stay in place for several frames, and so does
+     * the converted copy; the software decoder's are held in g_last_av. */
     g_last_valid = 0;
-    if (!preview && brc == 0 && (g_vdec_backend == EVO_VDEC_BACKEND_NATIVE || (g_fb_y && frm.planes[0] == g_fb_y))) {
+    if (!preview && brc == 0 && (g_vdec_backend == EVO_VDEC_BACKEND_NATIVE || (g_fb_y && frm.planes[0] == g_fb_y) ||
+                                 (g_last_av && g_last_av->buf[0]))) {
         g_last_frame = frm;
         if (frm.dovi) { g_last_dovi = g_ready_dovi; g_last_frame.dovi = &g_last_dovi; }
         g_last_valid = 1;
