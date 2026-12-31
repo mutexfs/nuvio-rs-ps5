@@ -2746,7 +2746,7 @@ fn render_previews() {
         let mut layer = vec![0u32; W * H];
         gfx::render_track_panel(&mut layer, p, &pal);
         if !line.is_empty() {
-            gfx::render_subtitle(&mut layer, line, &p.look.style(), 30);
+            gfx::render_subtitle(&mut layer, line, &p.look.style(), if p.placing() { p.look.style().bottom_margin_px as usize } else { 30 });
         }
         gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
         for (d, s) in fb.iter_mut().zip(&layer) {

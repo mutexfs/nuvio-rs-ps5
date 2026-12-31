@@ -6714,7 +6714,12 @@ pub fn render_track_panel(fb: &mut [u32], panel: &Panel, p: &Palette) {
         }
         x += w + dp(36.0);
     }
-    draw_prompts(fb, x, ty + 30, &[(&[Pad::L1, Pad::R1], "Switch")]);
+    // Up here, so that the subtitle that shows the choice has the lower edge to itself.
+    let on_style = !panel.on_tabs && panel.col == if panel.tab == Tab::Audio { 1 } else { 2 };
+    let apply = if on_style { "Change" } else { "Select" };
+    draw_prompts(fb, x, ty + 30, &[(&[Pad::L1, Pad::R1], "Switch"), (&[Pad::DpadV, Pad::DpadH], "Move"), (&[Pad::Cross], apply), (&[Pad::Circle], "Close")]);
+    // While the place is chosen the subtitle can be anywhere: only that control stays, at the top.
+    let placing = panel.placing();
     let top = 220usize;
     let bottom = lh() - 120;
     let head = |fb: &mut [u32], x: usize, s: &str| draw_text_shadow_weight(fb, x, top, s, FS_LABEL_L, C_NEUTRAL_400, WEIGHT_MEDIUM, 1);
@@ -6748,12 +6753,15 @@ pub fn render_track_panel(fb: &mut [u32], panel: &Panel, p: &Palette) {
         }
         Tab::Subtitles => {
             let w = dp(200.0);
-            head(fb, left, "Languages");
+            if !placing {
+                head(fb, left, "Languages");
+            }
+            let langs = if placing { &[][..] } else { &panel.langs[..] };
             let (h, gap) = (dp(40.0), dp(4.0));
             let visible = (bottom - list_y + gap) / (h + gap);
-            let first = panel_first(panel.lang_row, panel.langs.len(), visible);
+            let first = panel_first(panel.lang_row, langs.len(), visible);
             let playing = panel.subs.iter().find(|t| t.id == panel.sub_sel).map(|t| t.lang.as_str());
-            for (i, l) in panel.langs.iter().enumerate().skip(first).take(visible) {
+            for (i, l) in langs.iter().enumerate().skip(first).take(visible) {
                 let y = list_y + (i - first) * (h + gap);
                 let sel = if i == 0 { playing.is_none() } else { playing == Some(l.name.as_str()) };
                 let here = i == panel.lang_row;
@@ -6771,13 +6779,16 @@ pub fn render_track_panel(fb: &mut [u32], panel: &Panel, p: &Palette) {
                     panel_badge(fb, left + w - dp(10.0) - bw, y + h / 2, &n, sel, p);
                 }
             }
-            panel_more(fb, left, w, list_y, bottom, first, visible, panel.langs.len());
-            if panel.looking {
+            panel_more(fb, left, w, list_y, bottom, first, visible, langs.len());
+            if panel.looking && !placing {
                 draw_text_shadow_weight(fb, left, bottom + 12, "Asking your add-ons\u{2026}", FS_BODY_S, C_NEUTRAL_400, WEIGHT_REGULAR, 1);
             }
             let x = left + w + dp(24.0);
             let w = dp(300.0);
-            let options = panel.options();
+            let mut options = panel.options();
+            if placing {
+                options.clear();
+            }
             if !options.is_empty() {
                 head(fb, x, "Subtitles");
             }
@@ -6812,15 +6823,19 @@ pub fn render_track_panel(fb: &mut [u32], panel: &Panel, p: &Palette) {
         head(fb, cx, if panel.tab == Tab::Audio { "Output" } else { "Style" });
         let mut y = list_y + 14;
         // The focused one is always in view.
-        let controls = panel.controls();
+        let mut controls = panel.controls();
+        let chosen = controls.get(panel.control_row).copied();
+        if placing {
+            controls.retain(|c| Some(*c) == chosen);
+        }
         // Room below for the subtitle that shows the choice.
         let fit = ((lh() - if panel.tab == Tab::Subtitles { 200 } else { 90 } - y) / 140).max(1);
-        let skip = if panel.tab == Tab::Subtitles { (panel.control_row + 1).saturating_sub(fit) } else { 0 };
+        let skip = if panel.tab == Tab::Subtitles && !placing { (panel.control_row + 1).saturating_sub(fit) } else { 0 };
         if panel.tab == Tab::Subtitles {
             panel_more(fb, cx, cw, list_y, bottom, skip, fit, controls.len());
         }
-        for (i, c) in controls.iter().enumerate().skip(skip).take(if panel.tab == Tab::Subtitles { fit } else { controls.len() }) {
-            let focus = if in_col(control_col) && i == panel.control_row { Some(panel.plus) } else { None };
+        for c in controls.iter().skip(skip).take(if panel.tab == Tab::Subtitles { fit } else { controls.len() }) {
+            let focus = if in_col(control_col) && Some(*c) == chosen { Some(panel.plus) } else { None };
             panel_control(fb, cx, y, cw, c.title(), &panel.value(*c), focus, p);
             y += 132;
             for line in wrap_lines(panel.help(*c), FS_BODY_S, WEIGHT_REGULAR, cw, 3) {
@@ -6836,8 +6851,6 @@ pub fn render_track_panel(fb: &mut [u32], panel: &Panel, p: &Palette) {
             }
         }
     }
-    let apply = if in_col(control_col) { "Change" } else { "Select" };
-    draw_prompts(fb, left, lh() - 60, &[(&[Pad::DpadV, Pad::DpadH], "Move"), (&[Pad::Cross], apply), (&[Pad::Circle], "Close")]);
     set_zoom(size);
 }
 
