@@ -1598,11 +1598,16 @@ fn run_tests() {
     assert_eq!(st.screen, Screen::Streams);
     st.set_streams(sample_streams());
     assert_eq!(st.streams[0].size_label, "18.42 GB");
-    // R1 toggles sort order on StreamScreen.
+    // R1 and L1 go through the tabs, Triangle changes the order.
     st.handle_key(NavKey::NextPage);
+    assert_eq!((st.stream_filter_idx, st.sort_order), (1, SortOrder::SizeDesc));
+    st.handle_key(NavKey::PrevPage);
+    st.handle_key(NavKey::PrevPage);
+    assert_eq!(st.stream_filter_idx, 0);
+    st.handle_key(NavKey::SearchShortcut);
     assert_eq!(st.sort_order, SortOrder::SizeAsc);
-    st.handle_key(NavKey::NextPage);
-    st.handle_key(NavKey::NextPage);
+    st.handle_key(NavKey::SearchShortcut);
+    st.handle_key(NavKey::SearchShortcut);
     assert_eq!(st.sort_order, SortOrder::SizeDesc);
     st.handle_key(NavKey::Back);
     assert_eq!(st.screen, Screen::Detail);

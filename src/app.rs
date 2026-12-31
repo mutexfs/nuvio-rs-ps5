@@ -3271,7 +3271,7 @@ impl AppState {
             }
             return AppAction::None;
         }
-        if key == NavKey::PrevPage || key == NavKey::NextPage {
+        if key == NavKey::SearchShortcut {
             self.toggle_sort();
             return AppAction::None;
         }
@@ -3296,19 +3296,19 @@ impl AppState {
                     self.stream_idx += 1;
                 }
             }
-            NavKey::Left => {
+            NavKey::Left | NavKey::PrevPage => {
                 if self.stream_filter_idx > 0 {
                     self.stream_filter_idx -= 1;
                     self.stream_idx = 0;
                 }
             }
-            NavKey::Right => {
+            NavKey::Right | NavKey::NextPage => {
                 if self.stream_filter_idx < sources.len() {
                     self.stream_filter_idx += 1;
                     self.stream_idx = 0;
                 }
             }
-            NavKey::Back | NavKey::SearchShortcut | NavKey::TracksShortcut | NavKey::Select | NavKey::PrevPage | NavKey::NextPage | NavKey::Shift | NavKey::Submit => {}
+            NavKey::Back | NavKey::SearchShortcut | NavKey::TracksShortcut | NavKey::Select | NavKey::Shift | NavKey::Submit => {}
         }
         AppAction::None
     }

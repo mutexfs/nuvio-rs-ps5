@@ -3174,6 +3174,14 @@ fn draw_streams(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
         return;
     }
 
+    // How it is now stands with the list; the button below only says what it does.
+    let order = state.sort_order.label();
+    let ow = text_width_px(order, FS_BODY_M, WEIGHT_MEDIUM);
+    let (ox, oy) = (card_x + card_w - inner_pad - ow, card_y - LH_BODY_M - dp(6.0));
+    let by = "Sorted by: ";
+    text(fb, ox - text_width_px(by, FS_BODY_M, WEIGHT_REGULAR) - 6, oy, by, FS_BODY_M, p.text_tertiary, WEIGHT_REGULAR);
+    text(fb, ox, oy, order, FS_BODY_M, p.text_primary, WEIGHT_MEDIUM);
+
     let avail = card_y + card_h - inner_pad - y;
     let focus_idx = state.stream_idx.min(filtered.len().saturating_sub(1));
     if state.source_text {
@@ -5814,10 +5822,12 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
             Screen::Streams => {
                 if !state.streams.is_empty() {
                     items.push((&[Cross], "Play"));
-                    items.push((&[R1], state.sort_order.label()));
                 }
                 if state.unique_stream_sources().len() > 1 {
-                    items.push((&[DpadH], "Tabs"));
+                    items.push((&[L1, R1], "Tabs"));
+                }
+                if !state.streams.is_empty() {
+                    items.push((&[Triangle], "Sort"));
                 }
                 items.push((&[Square], "Reload"));
                 items.push((&[Circle], "Back"));
