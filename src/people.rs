@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use crate::addons::MetaPreview;
 use crate::app::{AppAction, AppState, DetailSection, NavKey, Screen};
-use crate::extras::{fetch, person, text, Person};
+use crate::extras::{fetch, find_person, text, Person};
 use crate::feed;
 use crate::json::{self, Value};
 use crate::models::{long_date, MediaType};
@@ -196,16 +196,8 @@ pub fn parse_shows(body: &[u8]) -> Vec<Show> {
 }
 
 pub fn fetch_facts(who: &Person) -> Option<Facts> {
-    let body = if who.id > 0 {
-        fetch(&format!("https://api.tvmaze.com/people/{}", who.id), 10)?
-    } else {
-        fetch(&format!("https://api.tvmaze.com/search/people?q={}", net::percent_encode(&who.name)), 10)?
-    };
-    let v = json::parse_bytes(&body).ok()?;
-    match v.as_array() {
-        Some(hits) => hits.iter().filter_map(|h| h.get("person")).find(|p| person(p).map_or(false, |p| p.name.to_lowercase() == who.name.to_lowercase())).and_then(parse_facts),
-        None => parse_facts(&v),
-    }
+    let id = if who.id > 0 { who.id } else { find_person(&who.name)?.id };
+    parse_facts(&json::parse_bytes(&fetch(&format!("https://api.tvmaze.com/people/{}", id), 10)?).ok()?)
 }
 
 /// The slowest answer, so the facts do not wait for it.

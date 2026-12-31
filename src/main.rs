@@ -458,6 +458,7 @@ fn detail_to_meta_update(state: &mut AppState, idx: usize, detail: &addons::Meta
     }
     if !detail.cast.is_empty() {
         item.cast = detail.cast.clone();
+        item.people = detail.people.clone();
     }
     if !detail.director.is_empty() {
         item.director = detail.director.join(", ");
@@ -719,14 +720,14 @@ fn request_search(state: &AppState, feeds: &mut Feeds, query: &str) {
 /// Photos and roles for the title on screen.
 fn request_cast(state: &AppState, feeds: &mut Feeds) {
     let title = state.title_ref();
-    let names = state.current_detail_meta().map(|m| m.cast.clone()).unwrap_or_default();
+    let (names, known) = state.current_detail_meta().map(|m| (m.cast.clone(), m.people.clone())).unwrap_or_default();
     if title.id.is_empty() || state.cast_id == title.id || (names.is_empty() && !title.series) {
         return;
     }
     bg::cancel(Slot::Cast);
     feeds.cast += 1;
     feeds.cast_for = title.id.clone();
-    bg::submit(Slot::Cast, feeds.cast, 0, false, Box::new(move || Got::Cast(extras::fetch_cast(&title, &names))));
+    bg::submit(Slot::Cast, feeds.cast, 0, false, Box::new(move || Got::Cast(extras::fetch_cast(&title, &names, known))));
 }
 
 /// Who the person on screen is, and what else they are in.

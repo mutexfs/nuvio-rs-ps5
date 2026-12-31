@@ -165,6 +165,8 @@ pub struct MetaItem {
     pub catalog_name: String,
     pub episodes: Vec<Episode>,
     pub cast: Vec<String>,
+    /// The cast with roles and photos, from add-ons that know them.
+    pub people: Vec<crate::extras::Person>,
     pub director: String,
     pub country: String,
     pub language: String,
@@ -207,6 +209,7 @@ impl MetaItem {
             catalog_name: String::new(),
             episodes: Vec::new(),
             cast: Vec::new(),
+            people: Vec::new(),
             director: String::new(),
             country: String::new(),
             language: String::new(),

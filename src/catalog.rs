@@ -55,6 +55,7 @@ fn movie(
         catalog_name: String::from("Popular"),
         episodes: Vec::new(),
         cast: Vec::new(),
+        people: Vec::new(),
         director: String::new(),
         country: String::new(),
         language: String::new(),

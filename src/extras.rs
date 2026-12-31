@@ -445,7 +445,7 @@ pub fn load_sub(s: &OutsideSub) -> Option<Vec<crate::subtitles::SubtitleCue>> {
 // Cast photos (TVmaze: free, no key)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Person {
     pub name: String,
     pub role: String,
@@ -474,11 +474,56 @@ pub fn parse_show_cast(body: &[u8]) -> Vec<Person> {
     out
 }
 
-/// The photo of exactly this name; someone else's face is worse than none.
-pub fn parse_people(body: &[u8], name: &str) -> Option<Person> {
-    let v = json::parse_bytes(body).ok()?;
-    let hits: Vec<Person> = v.as_array()?.iter().filter_map(|r| r.get("person").and_then(person)).filter(|p| p.name.to_lowercase() == name.to_lowercase()).collect();
-    hits.into_iter().find(|p| !p.photo.is_empty())
+/// `app_extras.cast` of an add-on (`MetaMapper.kt`), photos in the size they are drawn.
+pub fn parse_extras_cast(v: &Value) -> Vec<Person> {
+    let mut out: Vec<Person> = Vec::new();
+    for c in v.as_array().unwrap_or(&[]) {
+        let mut photo = text(c, "photo");
+        if let Some(at) = photo.find("://image.tmdb.org/t/p/") {
+            let file = photo[at..].rsplit('/').next().unwrap_or("");
+            photo = format!("https://image.tmdb.org/t/p/w185/{}", file);
+        }
+        let p = Person { name: String::from(text(c, "name").trim()), role: text(c, "character"), photo, id: 0 };
+        if !p.name.is_empty() && !out.iter().any(|x| x.name == p.name) {
+            out.push(p);
+        }
+        if out.len() == 20 {
+            break;
+        }
+    }
+    out
+}
+
+/// Everyone with exactly this name, those with a photo if there are any; someone else's face is
+/// worse than none.
+pub fn parse_people(body: &[u8], name: &str) -> Vec<Person> {
+    let v = json::parse_bytes(body).unwrap_or(Value::Null);
+    let hits: Vec<Person> = v.as_array().unwrap_or(&[]).iter().filter_map(|r| r.get("person").and_then(person)).filter(|p| p.name.to_lowercase() == name.to_lowercase()).collect();
+    if hits.iter().any(|p| !p.photo.is_empty()) { hits.into_iter().filter(|p| !p.photo.is_empty()).collect() } else { hits }
+}
+
+/// Parts played. Being oneself in a show is none.
+pub fn parse_roles(body: &[u8]) -> usize {
+    let v = json::parse_bytes(body).unwrap_or(Value::Null);
+    v.as_array().unwrap_or(&[]).iter().filter(|c| !c.get("self").and_then(Value::as_bool).unwrap_or(false)).count()
+}
+
+/// The one with the most parts, the first of them when equal.
+pub fn most_roles(hits: Vec<Person>, roles: &[usize]) -> Option<Person> {
+    let most = roles.iter().copied().max().unwrap_or(0);
+    let at = roles.iter().position(|&n| n == most).unwrap_or(0);
+    hits.into_iter().nth(at)
+}
+
+/// Someone at TVmaze by name. A singer can be called the same as an actress.
+pub fn find_person(name: &str) -> Option<Person> {
+    let mut hits = parse_people(&fetch(&format!("https://api.tvmaze.com/search/people?q={}", net::percent_encode(name)), 8)?, name);
+    hits.truncate(4);
+    if hits.len() < 2 {
+        return hits.pop();
+    }
+    let roles: Vec<usize> = hits.iter().map(|p| fetch(&format!("https://api.tvmaze.com/people/{}/castcredits", p.id), 8).map_or(0, |b| parse_roles(&b))).collect();
+    most_roles(hits, &roles)
 }
 
 fn show_id(imdb: &str) -> Option<u64> {
@@ -499,7 +544,10 @@ pub fn fetch_lengths(imdb: &str) -> Vec<(u16, u16, u16)> {
     show_id(imdb).and_then(|id| fetch(&format!("https://api.tvmaze.com/shows/{}/episodes", id), 12)).map(|b| parse_lengths(&b)).unwrap_or_default()
 }
 
-pub fn fetch_cast(t: &TitleRef, names: &[String]) -> Vec<Person> {
+pub fn fetch_cast(t: &TitleRef, names: &[String], known: Vec<Person>) -> Vec<Person> {
+    if known.iter().any(|p| !p.photo.is_empty()) {
+        return known;
+    }
     if t.series {
         if let Some(imdb) = t.imdb() {
             if let Some(id) = show_id(imdb) {
@@ -515,9 +563,9 @@ pub fn fetch_cast(t: &TitleRef, names: &[String]) -> Vec<Person> {
         .iter()
         .take(12)
         .map(|n| {
-            fetch(&format!("https://api.tvmaze.com/search/people?q={}", net::percent_encode(n)), 8)
-                .and_then(|b| parse_people(&b, n))
-                .unwrap_or_else(|| Person { name: n.clone(), ..Person::default() })
+            let mut p = find_person(n).unwrap_or_else(|| Person { name: n.clone(), ..Person::default() });
+            p.role = known.iter().find(|k| k.name == *n).map(|k| k.role.clone()).unwrap_or_default();
+            p
         })
         .collect()
 }

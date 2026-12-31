@@ -80,7 +80,7 @@ fn skip_parts() {
     let cast = parse_show_cast(br#"[{"person":{"name":"A B","image":{"medium":"https://p/1.jpg"}},"character":{"name":"Walt"}},{"person":{"name":"A B"}},{"person":{"name":"C","image":null}}]"#);
     assert_eq!((cast.len(), cast[0].role.as_str(), cast[1].photo.as_str()), (2, "Walt", ""));
     let people = br#"[{"person":{"name":"Ann Other","image":{"medium":"x"}}},{"person":{"name":"ann lee","image":{"medium":"y"}}}]"#;
-    assert_eq!((parse_people(people, "Ann Lee").map(|p| p.photo), parse_people(people, "Ann")), (Some(String::from("y")), None));
+    assert_eq!((parse_people(people, "Ann Lee").pop().map(|p| p.photo), parse_people(people, "Ann").len()), (Some(String::from("y")), 0));
     println!("PASS files: parts to skip and cast");
 }
 

@@ -455,6 +455,8 @@ pub struct MetaDetail {
     pub genres: Vec<String>,
     pub videos: Vec<MetaVideo>,
     pub cast: Vec<String>,
+    /// The cast with roles and photos, from add-ons that know them.
+    pub people: Vec<crate::extras::Person>,
     pub director: Vec<String>,
     pub writer: Vec<String>,
     pub country: Option<String>,
@@ -553,6 +555,7 @@ fn parse_meta_detail(v: &Value) -> Option<MetaDetail> {
             .map(|a| a.iter().filter_map(parse_meta_video).collect())
             .unwrap_or_default(),
         cast: people("cast", "cast"),
+        people: extras.and_then(|e| e.get("cast")).map(crate::extras::parse_extras_cast).unwrap_or_default(),
         director: people("director", "directors"),
         writer: people("writer", "writers"),
         country: str_field(v, "country"),

@@ -1879,6 +1879,15 @@ fn run_tests() {
         assert_eq!((d.cast.join("|"), d.director.join("|"), d.age_rating.as_deref()), (String::from("Ann One|Bo Two"), String::from("Di Three"), Some("PG-13")));
         let d = addons::parse_meta_response(br#"{"meta":{"id":"tt1","type":"movie","name":"A","cast":["Own"],"ageRating":"R","app_extras":{"cast":[{"name":"Other"}],"certification":"PG"}}}"#).unwrap();
         assert_eq!((d.cast.join("|"), d.age_rating.as_deref()), (String::from("Own"), Some("R")));
+        let v = json::parse_bytes(br#"[{"name":"Ann One","character":"X","photo":"https://image.tmdb.org/t/p/original/a.jpg"},{"name":"Ann One"},{"name":""},{"name":"Bo Two","photo":null}]"#).unwrap();
+        let p = |name: &str, role: &str, photo: &str, id: u64| extras::Person { name: String::from(name), role: String::from(role), photo: String::from(photo), id };
+        assert_eq!(extras::parse_extras_cast(&v), [p("Ann One", "X", "https://image.tmdb.org/t/p/w185/a.jpg", 0), p("Bo Two", "", "", 0)]);
+        // Two people, one name: the one who acts.
+        let hits = extras::parse_people(br#"[{"person":{"id":1,"name":"Ann One"}},{"person":{"id":2,"name":"Ann One","image":{"medium":"s"}}},{"person":{"id":3,"name":"ann one","image":{"medium":"a"}}},{"person":{"id":4,"name":"Ann Onely","image":{"medium":"b"}}}]"#, "Ann One");
+        assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(extras::parse_roles(br#"[{"self":true},{"self":false},{}]"#), 2);
+        assert_eq!(extras::most_roles(hits.clone(), &[0, 5]).unwrap().id, 3);
+        assert_eq!(extras::most_roles(hits, &[2, 2]).unwrap().id, 2);
         for (from, to) in [("2h35min", "2h 35m"), ("2h 35min", "2h 35m"), ("2 h 5 min", "2h 5m"), ("155 min", "2h 35m"), ("120min", "2h"), ("45 min", "45m"), ("1h 5m", "1h 5m"), ("2h", "2h"), ("", "")] {
             let mut m = models::MetaItem::empty();
             m.runtime = String::from(from);
