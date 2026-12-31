@@ -6,8 +6,8 @@
   glides faster and faster, Cross goes there, Circle cancels. Only the title and the bar are under it. Until the right
   picture is there, the nearest one stands in, a little darker. Film and previews together never use more connections
   than you have set. Not for .ts and .m2ts files.
-- "Load previews ahead" in Settings, Playback, Player Interface: collects the pictures while the film plays, so that they
-  are there at once. Off unless you turn it on, because it downloads 100 MB to 1 GB more per film.
+- "Scrubbing previews" in Settings, Playback, Player Interface: Off, When skipping (the start) or Load ahead. The last one
+  collects the pictures while the film plays, so that they are there at once, and downloads 100 MB to 1 GB more per film.
 - A Next Episode card near the end of an episode: Cross starts it. An episode that ends now leads on to the next one,
   also with autoplay off.
 - The time and "Ends at" are at the top right of the player.

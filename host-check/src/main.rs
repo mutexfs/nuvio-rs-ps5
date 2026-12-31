@@ -3017,7 +3017,7 @@ fn test_settings_tabs() {
         "Nuvio account", "Sync now", "Switch profile", "Sync changes to your account", "Synced add-ons",
         "App Theme", "AMOLED black", "Menu size", "Player size", "Subtitle size", "Subtitle font", "Subtitle text color", "Subtitle background", "Subtitle drop shadow", "Sharper menus", "Menu sounds", "4K menus (experimental)",
         "Home layout", "Poster card size",
-        "Default stream sort", "Prefer Dolby Vision", "Picture output", "Restart Nuvio", "TV brightness", "Sources to show", "Add-on's own source text", "Autoplay next episode", "Skip Intro", "Try the next source", "Start the last source", "Load previews ahead", "Playback stats", "Preferred audio language", "Sound output", "Receiver delay", "Preferred subtitle language",
+        "Default stream sort", "Prefer Dolby Vision", "Picture output", "Restart Nuvio", "TV brightness", "Sources to show", "Add-on's own source text", "Autoplay next episode", "Skip Intro", "Try the next source", "Start the last source", "Scrubbing previews", "Playback stats", "Preferred audio language", "Sound output", "Receiver delay", "Preferred subtitle language",
         "Parallel connections", "Playback buffer", "Buffer before playing", "Reset to default", "Streaming service", "Usenet connections",
         "TorBox", "Resolve playable links", "Usenet streaming", "USB drive", "Add-ons",
         "Image cache", "Diagnostics",

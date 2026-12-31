@@ -782,8 +782,9 @@ static void pv_start(void) {
     if (!g_pv.w[0].started) g_pv.off = 1;
 }
 
-/* Whether pictures are collected while a film plays. Counts from the next film on. */
-void nuvio_preview_ahead(int on) { g_pv.ahead = on; }
+/* 1: pictures are collected while a film plays. 0: only while the bar moves. -1: none at all.
+ * Counts from the next film on. */
+void nuvio_preview_ahead(int how) { g_pv.ahead = how; }
 
 /* A new film. `trc` and `dv5` say which colours it has. */
 static void preview_film(const char *host, int port, const char *path, int64_t size, int vidx, int trc, int dv5) {
@@ -794,14 +795,14 @@ static void preview_film(const char *host, int port, const char *path, int64_t s
     g_pv.vidx = vidx;
     g_pv.trc = trc;
     g_pv.dv5 = dv5;
-    g_pv.off = size <= 0 || vidx < 0;
+    g_pv.off = size <= 0 || vidx < 0 || g_pv.ahead < 0;
     g_pv.fails = g_pv.said = g_pv.open = 0;
     /* Someone else's server gets one request at a time. The Usenet helper has its own limit,
      * the connections the user set, and the film's pieces go first there. */
     g_pv.workers = strncmp(path, "/proxy", 6) == 0 ? 1 : PV_WORKERS;
     g_pv.dur = 0;
     g_pv.step = 0;
-    g_pv.fill = g_pv.ahead;
+    g_pv.fill = g_pv.ahead > 0;
     g_pv.pass = g_pv.fill_fails = g_pv.holes = 0;
     g_pv.fill_i = g_pv.fill_got = 0;
     g_pv.fill_from = -1;

@@ -1950,7 +1950,8 @@ struct PlayPrefs {
     palette: theme::Palette,
     buffer_mb: u16,
     /// Collect the small pictures for the bar while the film plays.
-    previews_ahead: bool,
+    /// Number in app::PREVIEWS.
+    previews: usize,
     /// The line with measurements.
     stats_line: bool,
     source: info::Source,
@@ -2334,7 +2335,7 @@ unsafe fn run_playback_loop(
     log_bytes(fd, format!("[nuvio-rs] player opening: {}", title).as_bytes());
     let fail = |msg: &str| PlayResult { status: format!("Could not play this source: {}", msg), error: format!("Could not play this source: {}", msg), ..PlayResult::default() };
     nuvio_player_set_buffer_mb(prefs.buffer_mb as c_int);
-    nuvio_preview_ahead(prefs.previews_ahead as c_int);
+    nuvio_preview_ahead(prefs.previews as c_int - 1);
     nuvio_player_set_audio_output(prefs.audio_output as c_int, prefs.audio_delay_ms as c_int);
     nuvio_player_set_hdr(prefs.hdr as c_int, prefs.hdr_peak as c_int);
     nuvio_player_set_duration_hint(prefs.runtime_sec as c_int);
@@ -3425,7 +3426,7 @@ fn run_interactive_ui(
                                 look: state.subtitle_look(),
                                 palette: theme::Palette::for_theme(state.theme, state.oled_true_black),
                                 buffer_mb: state.buffer_mb(),
-                                previews_ahead: false,
+                                previews: 1,
                                 stats_line: state.stats_line,
                                 source: info::Source::default(),
                                 start_buffer_sec: 0,
@@ -3710,7 +3711,7 @@ fn run_interactive_ui(
                                     listed_mb,
                                     runtime_sec: if is_trailer { trailer::seconds() } else if file_from.is_some() { 0 } else { state.current_detail_meta().map_or(0, |m| runtime_secs(&m.runtime)) },
                                     keep: kept,
-                                    previews_ahead: state.previews_ahead && !is_trailer,
+                                    previews: if is_trailer { state.previews.min(1) } else { state.previews },
                                     stats_line: state.stats_line,
                                     source: info::Source {
                                         addon: if is_trailer { String::from("Trailer") } else if file_from.is_some() { String::from("USB drive") } else { source.clone() },

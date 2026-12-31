@@ -293,7 +293,7 @@ pub enum SettingId {
     SkipIntro,
     NextSource,
     StartLast,
-    PreviewsAhead,
+    Previews,
     StatsLine,
     Share,
     PreferDv,
@@ -665,6 +665,13 @@ pub fn version_of(text: &str) -> Option<[u32; 3]> {
 
 /// Size of the menus, and of the player's controls, in percent.
 pub const MENU_SIZES: [(&str, usize); 3] = [("Normal", 100), ("Large", 110), ("Extra large", 120)];
+/// Scrubbing previews: what is loaded for them, and what it costs.
+pub const PREVIEWS: [(&str, &str); 3] = [
+    ("Off", "Left and Right move the plain bar. Nothing extra is loaded"),
+    ("When skipping", "Pictures of the scenes load while you skip. Choose Off if a slow connection has trouble with it"),
+    ("Load ahead", "Ready sooner. Also loads while a film plays: 100 MB to 1 GB more per film"),
+];
+
 pub const PLAYER_SIZES: [(&str, usize); 3] = [("Normal", 100), ("Large", 125), ("Extra large", 150)];
 
 /// Which sources the list shows.
@@ -869,7 +876,8 @@ pub struct AppState {
     pub sub_color_idx: usize,
     pub settings_autoplay: bool,
     pub settings_skip: bool,
-    pub previews_ahead: bool,
+    /// Number in PREVIEWS.
+    pub previews: usize,
     /// The line with measurements over a video.
     pub stats_line: bool,
     /// A source that does not start: go on with the next one.
@@ -1075,7 +1083,7 @@ impl AppState {
             sub_color_idx: 0,
             settings_autoplay: false,
             settings_skip: true,
-            previews_ahead: false,
+            previews: 1,
             stats_line: false,
             settings_next_source: true,
             settings_start_last: false,
@@ -3672,7 +3680,7 @@ impl AppState {
                 ],
             Section::PlayerInterface => alloc::vec![
                     row(Id::PlayerSize, Choice, "Player size", "Title, times and buttons during a video", String::from(PLAYER_SIZES[self.player_size % PLAYER_SIZES.len()].0)),
-                    row(Id::PreviewsAhead, Toggle(self.previews_ahead), "Load previews ahead", "Scrubbing previews are ready sooner. Downloads 100 MB to 1 GB more per film", none()),
+                    row(Id::Previews, Choice, "Scrubbing previews", PREVIEWS[self.previews % PREVIEWS.len()].1, String::from(PREVIEWS[self.previews % PREVIEWS.len()].0)),
                     row(Id::StatsLine, Toggle(self.stats_line), "Playback stats", "One line at the top of a video: dropped pictures (not after a jump or a wait), bitrate, speed, buffer. Also in the player under Info", none()),
                 ],
             Section::Audio => alloc::vec![
@@ -3724,7 +3732,7 @@ impl AppState {
             Section::StreamSelection => format!("{}  \u{b7}  {}", value(SettingId::Sort), value(SettingId::SourceRange)),
             Section::UpNext => format!("Autoplay next episode: {}", on(self.settings_autoplay)),
             Section::SkipSegments => format!("Skip Intro: {}", on(self.settings_skip)),
-            Section::PlayerInterface => format!("Player size: {}  \u{b7}  Previews ahead: {}", value(SettingId::PlayerSize), on(self.previews_ahead)),
+            Section::PlayerInterface => format!("Player size: {}  \u{b7}  Previews: {}", value(SettingId::PlayerSize), value(SettingId::Previews)),
             Section::Audio => format!("{}  \u{b7}  {}", value(SettingId::AudioLang), value(SettingId::AudioOutput)),
             Section::Subtitles => format!("{}  \u{b7}  {}", value(SettingId::SubLang), value(SettingId::SubSize)),
             Section::Video if self.settings_hdr != self.hdr_started => String::from("Restart Nuvio to finish the change"),
@@ -3858,7 +3866,7 @@ impl AppState {
             }
             SettingId::Sort => self.sort_by(self.sort_order.toggle()),
             SettingId::AutoplayNext => self.settings_autoplay = !self.settings_autoplay,
-            SettingId::PreviewsAhead => self.previews_ahead = !self.previews_ahead,
+            SettingId::Previews => self.previews = (self.previews + 1) % PREVIEWS.len(),
             SettingId::StatsLine => self.stats_line = !self.stats_line,
             SettingId::SkipIntro => self.settings_skip = !self.settings_skip,
             SettingId::NextSource => self.settings_next_source = !self.settings_next_source,
@@ -3949,7 +3957,7 @@ impl AppState {
             ("sub_shadow", json::boolean(self.sub_style.shadow_offset_px > 0)),
             ("sort", json::s(self.sort_order.label())),
             ("autoplay_next", json::boolean(self.settings_autoplay)),
-            ("previews_ahead", json::boolean(self.previews_ahead)),
+            ("previews", n(self.previews)),
             ("stats_line", json::boolean(self.stats_line)),
             ("skip_intro", json::boolean(self.settings_skip)),
             ("next_source", json::boolean(self.settings_next_source)),
@@ -4033,7 +4041,7 @@ impl AppState {
         self.sub_style.shadow_offset_px = if flag("sub_shadow", true) { 2 } else { 0 };
         self.settings_autoplay = flag("autoplay_next", self.settings_autoplay);
         self.settings_skip = flag("skip_intro", true);
-        self.previews_ahead = flag("previews_ahead", false);
+        self.previews = num("previews").filter(|&i| i < PREVIEWS.len()).unwrap_or(if flag("previews_ahead", false) { 2 } else { 1 });
         self.stats_line = flag("stats_line", false);
         self.settings_next_source = flag("next_source", true);
         self.settings_start_last = flag("start_last", false);
