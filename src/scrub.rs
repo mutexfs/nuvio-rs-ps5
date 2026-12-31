@@ -79,6 +79,8 @@ pub struct Row {
     at: f32,
     speed: f32,
     goal: Option<f32>,
+    /// `goal` comes from a press: the time shows it at once.
+    pressed: bool,
     /// Tiles per second wanted while held.
     push: f32,
     end: i64,
@@ -121,7 +123,7 @@ pub fn pace(held: i64, long: bool) -> f32 {
 impl Row {
     pub fn new() -> Self {
         Row {
-            on: false, at: 0.0, speed: 0.0, goal: None, push: 0.0, end: 0, lag: 0.0, show: 0.0,
+            on: false, at: 0.0, speed: 0.0, goal: None, pressed: false, push: 0.0, end: 0, lag: 0.0, show: 0.0,
             cells: Vec::new(), size: (WIDE, TALL), digits: [0.0; 11], quads: Vec::new(), back: 0, frames: 0,
         }
     }
@@ -170,6 +172,11 @@ impl Row {
         (near(self.at) * TILE).clamp(0, self.end)
     }
 
+    /// What the clock says: after a press where it goes, while gliding what is in the middle.
+    pub fn time(&self) -> i64 {
+        if self.pressed { self.target() } else { self.middle() }
+    }
+
     /// Where the next pictures are needed, ms from here: further apart when it moves fast.
     pub fn heading(&self) -> i64 {
         let v = if self.push != 0.0 { self.push } else { self.speed };
@@ -193,11 +200,13 @@ impl Row {
         };
         let to = to.clamp(0.0, self.last());
         self.goal = Some(to);
-        self.skip(near((to - from).abs()) - 1, dir);
+        self.pressed = true;
+        if tiles > 1 {
+            self.skip(near((to - from).abs()), dir);
+        }
     }
 
-    /// Leaves out all but the last tile of a long step: every picture turns into the one that takes
-    /// its place, and the row only moves as far as for a short step.
+    /// A long step: every picture turns into the one that takes its place, and the row does not slide.
     fn skip(&mut self, tiles: i64, dir: i32) {
         if tiles <= 0 {
             return;
@@ -218,6 +227,7 @@ impl Row {
     /// Held: tiles a second from pace().
     pub fn hold(&mut self, dir: i32, tiles: f32) {
         self.goal = None;
+        self.pressed = false;
         self.push = dir.signum() as f32 * tiles;
     }
 
@@ -390,7 +400,7 @@ impl Row {
         }
         self.quads.push(boxed([(p.left + fill - 11.0) * z, (p.bar - 7.0) * z, 22.0 * z, 22.0 * z], 11.0 * z, [1.0; 4]));
 
-        let (text, n) = clock(self.middle() / 1000);
+        let (text, n) = clock(self.time() / 1000);
         let wide: f32 = text[..n].iter().map(|&d| self.digits[d]).sum();
         let mid = p.width / 2.0;
         self.quads.push(boxed([(mid - wide / 2.0 - 22.0) * z, p.time * z, (wide + 44.0) * z, 56.0 * z], 16.0 * z, [1.0, 1.0, 1.0, 0.95]));

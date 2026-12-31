@@ -117,7 +117,7 @@ pub fn motion() {
 
     // One press after that is ten seconds, and quick presses add up.
     row.tap(1, 1);
-    assert_eq!(row.target(), target + 10_000);
+    assert_eq!((row.target(), row.time()), (target + 10_000, target + 10_000));
     row.tap(1, 1);
     row.tap(-1, 1);
     row.tap(-1, 1);
@@ -132,18 +132,19 @@ pub fn motion() {
     for (from, dir, to) in [(370_000, 1, 430_000), (363_000, 1, 430_000), (363_000, -1, 300_000), (430_000, -1, 370_000), (20_000, -1, 0)] {
         row.start(from, END);
         row.tap(dir, 6);
-        assert_eq!(row.target(), to);
+        assert_eq!((row.target(), row.time()), (to, to));
         row.tap(1, 6);
         assert_eq!(row.target(), to + 60_000);
         for _ in 0..120 {
             frame(&mut row, &mut film);
         }
-        // Another one: the row moves one place at most, and no tile that was filled is ever empty.
+        // Another one: straight there, nothing slides, and no tile that was filled is ever empty.
         row.tap(-1, 6);
+        assert_eq!((row.middle(), row.time()), (to, to));
         row.tap(1, 6);
-        assert!((row.middle() - row.target()).abs() <= 2 * TILE, "{} for {}", row.middle(), row.target());
         for _ in 0..120 {
             frame(&mut row, &mut film);
+            assert_eq!((row.middle(), row.time()), (to + 60_000, to + 60_000));
             assert!(places(&row).len() >= 3, "empty");
         }
         // The neighbours are ten seconds away, as always.
