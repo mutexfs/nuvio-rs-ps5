@@ -41,6 +41,9 @@
 - Sources in the add-on's own words, with its symbols and flags, so that you see the languages of the sound and the
   subtitles before you open one. The selected source opens to show all of its text. Settings, Layout, "Add-on's own
   source text". Asked for by AwysleyE (#29).
+- Subtitles can look as you like, in Settings and with Square while a film plays: position, thickness, font (Nuvio, Serif,
+  Mono or your own), text opacity, outline, color and corners of the background, strength and size of the shadow, and a
+  brightness of their own for HDR films. "Reset" brings the normal look back.
 - Your own font for subtitles: put .ttf or .otf files in a folder named "fonts" on a USB drive and choose one in Settings,
   Playback, Subtitles. The dark background behind subtitles goes from 10% to 100%. Asked for by ibrwo (#20).
 

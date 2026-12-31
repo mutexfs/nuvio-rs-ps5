@@ -38,6 +38,11 @@ pub fn zoom() -> usize {
     ZOOM.load(Ordering::Relaxed) as usize
 }
 
+/// zp() at a size that is not set now.
+fn zp_at(v: usize, percent: usize) -> usize {
+    v * percent / 100
+}
+
 /// Width and height of the canvas at a size. Rounded up: the last row must reach the edge.
 pub fn canvas(percent: usize) -> (usize, usize) {
     ((WIDTH * 100 + percent - 1) / percent, (HEIGHT * 100 + percent - 1) / percent)
@@ -5472,8 +5477,8 @@ fn draw_settings(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &
     let clip_top = ty + tab_h + dp(16.0);
     let mut clip_bottom = iy + ih - dp(8.0);
     // On the subtitle rows the bottom shows a line exactly as it looks in a film.
-    let looks = [SettingId::SubSize, SettingId::SubFont, SettingId::SubColor, SettingId::SubBox, SettingId::SubShadow];
-    if !state.sidebar_focused && rows.get(focus).map_or(false, |r| looks.contains(&r.id)) {
+    let looks = [SettingId::SubSize, SettingId::SubFont, SettingId::SubColor, SettingId::SubBox, SettingId::SubShadow, SettingId::SubReset];
+    if !state.sidebar_focused && rows.get(focus).map_or(false, |r| looks.contains(&r.id) || matches!(r.id, SettingId::Look(_))) {
         let box_h = 184 * 100 / zoom();
         let box_y = iy + ih - box_h;
         fill_round_gradient(fb, pane_x, box_y, pane_w, box_h, dp(16.0), 0xFF5A_7C92, 0xFF22_3442, true);
@@ -5481,7 +5486,13 @@ fn draw_settings(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &
         let (mid_x, mid_y) = (zp(pane_x + pane_w / 2), zp(box_y + box_h / 2));
         let size = zoom();
         set_zoom(100);
-        subtitle_lines(fb, "This is how subtitles look", &state.sub_style, mid_x, HEIGHT - mid_y - line / 2);
+        // The place, in a small screen: from the lower edge up.
+        let mut below = HEIGHT - mid_y - line / 2;
+        if rows[focus].id == SettingId::Look(crate::panel::Control::Place) {
+            let tall = zp_at(box_h, size);
+            below = (HEIGHT - mid_y - tall / 2 + 6 + state.sub_style.bottom_margin_px as usize * tall.saturating_sub(line + 12) / 620).min(HEIGHT - mid_y + (tall / 2).saturating_sub(line + 6));
+        }
+        subtitle_lines(fb, "This is how subtitles look", &state.sub_style, mid_x, below);
         set_zoom(size);
         clip_bottom = box_y - dp(18.0);
     }
@@ -6193,34 +6204,68 @@ pub fn render_subtitle(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, b
 
 fn subtitle_lines(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, cx: usize, bottom_margin: usize) {
     crate::font::use_own(true);
-    let px = if style.font_size_1080p > 0 {
-        style.font_size_1080p as f32
-    } else {
-        48.0
-    };
+    let px = if style.font_size_1080p > 0 { style.font_size_1080p as f32 } else { 48.0 };
     let lh = line_height_px(px);
     // Own line breaks first, then wrap what is still too wide.
     let mut lines: Vec<String> = Vec::new();
     for part in line_text.split('\n').map(str::trim).filter(|l| !l.is_empty()) {
-        lines.extend(wrap_lines(part, px, WEIGHT_SEMIBOLD, 1700, 4));
+        lines.extend(wrap_lines(part, px, style.weight, 1700, 4));
     }
     lines.truncate(5);
-    let mut ty = HEIGHT.saturating_sub(bottom_margin + lh * lines.len());
-    for line in &lines {
-        let tw = text_width_px(line, px, WEIGHT_SEMIBOLD);
-        let tx = cx.saturating_sub(tw / 2);
+    let top = HEIGHT.saturating_sub(bottom_margin + lh * lines.len());
+    let at: Vec<(i32, i32)> = lines.iter().enumerate().map(|(i, line)| {
+        let tw = text_width_px(line, px, style.weight);
+        let (tx, ty) = (cx.saturating_sub(tw / 2), top + i * lh);
         if style.bg_box_opacity > 0 {
-            let a = style.bg_box_opacity;
-            ov_rounded(fb, tx.saturating_sub(16), ty.saturating_sub(2), tw + 32, lh + 2, 8, (a as u32) << 24);
+            ov_rounded(fb, tx.saturating_sub(16), ty.saturating_sub(2), tw + 32, lh + 2, style.box_round as usize, (style.bg_box_opacity as u32) << 24 | style.box_rgb & 0xFF_FFFF);
         }
-        draw_text_shadow_weight(fb, tx, ty, line, px, style.color_rgba, WEIGHT_SEMIBOLD, style.shadow_offset_px as usize);
-        ty += lh;
+        (tx as i32, ty as i32)
+    }).collect();
+    // Letters that shine through are put together first, or the outline would show inside them.
+    let (gpu, alpha) = (gpu_ui::on(), style.opacity.min(100) as u32);
+    let apart = alpha < 100 && !gpu;
+    let edge = 48usize;
+    let first = top.saturating_sub(edge);
+    let rows = (lh * lines.len() + 2 * edge).min(HEIGHT - first.min(HEIGHT));
+    let mut layer = if apart { alloc::vec![0u32; WIDTH * rows] } else { Vec::new() };
+    let (to, height, up) = if apart { (&mut layer[..], rows, first as i32) } else { (&mut *fb, HEIGHT, 0) };
+    let ink = |c: u32| if gpu { ((c >> 24) * alpha / 100) << 24 | c & 0xFF_FFFF } else { c };
+    let mut put = |dx: i32, dy: i32, color: u32| {
+        for (line, &(x, y)) in lines.iter().zip(&at) {
+            crate::font::draw_line_at(to, height, x + dx, y + dy - up, line, px, ink(color), style.weight);
+        }
+    };
+    let s = style.shadow_offset_px as i32;
+    if s > 0 {
+        put(s, s, style.shadow_argb);
+    }
+    let r = style.outline_px as i32;
+    if r > 0 {
+        // Around a circle; 0.7 is the cosine of 45 degrees, the rest is for thick ones.
+        let (d, a, b) = ((r * 7 + 5) / 10, (r * 9 + 5) / 10, (r * 4 + 5) / 10);
+        for (x, y) in [(r, 0), (-r, 0), (0, r), (0, -r), (d, d), (d, -d), (-d, d), (-d, -d)] {
+            put(x, y, style.outline_argb);
+        }
+        if r > 2 {
+            for (x, y) in [(a, b), (a, -b), (-a, b), (-a, -b), (b, a), (b, -a), (-b, a), (-b, -a)] {
+                put(x, y, style.outline_argb);
+            }
+        }
+    }
+    put(0, 0, style.color_rgba);
+    // Other fonts have one thickness: a second time next to it makes them bold.
+    if style.weight > 600 && crate::font::has_own() {
+        put(1.max(style.font_size_1080p as i32 / 32), 0, style.color_rgba);
+    }
+    if apart {
+        for (d, &c) in fb[first * WIDTH..].iter_mut().zip(&layer) {
+            if c >> 24 != 0 {
+                straight_blend_px(d, ((c >> 24) * alpha / 100) << 24 | c & 0xFF_FFFF);
+            }
+        }
     }
     crate::font::use_own(false);
 }
-
-/// subtitleBottomPlacement() at the standard offset of 5: 1.25% padding, then 8% of the rest.
-const SUB_BOTTOM: usize = 98;
 
 /// How much of the bottom the open controls take, with some air above the title.
 const OSD_H: usize = 240;
@@ -6323,7 +6368,7 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
 
     // Subtitles (always visible when cue active)
     if !osd.subtitle_text.is_empty() && !osd.list_open {
-        render_subtitle(fb, osd.subtitle_text, osd.sub_style, if osd_h { zp(OSD_H) } else { SUB_BOTTOM });
+        render_subtitle(fb, osd.subtitle_text, osd.sub_style, (osd.sub_style.bottom_margin_px as usize).max(if osd_h { zp(OSD_H) } else { 0 }));
     }
 }
 
@@ -6768,7 +6813,8 @@ pub fn render_track_panel(fb: &mut [u32], panel: &Panel, p: &Palette) {
         let mut y = list_y + 14;
         // The focused one is always in view.
         let controls = panel.controls();
-        let fit = ((lh() - 90 - y) / 140).max(1);
+        // Room below for the subtitle that shows the choice.
+        let fit = ((lh() - if panel.tab == Tab::Subtitles { 200 } else { 90 } - y) / 140).max(1);
         let skip = if panel.tab == Tab::Subtitles { (panel.control_row + 1).saturating_sub(fit) } else { 0 };
         if panel.tab == Tab::Subtitles {
             panel_more(fb, cx, cw, list_y, bottom, skip, fit, controls.len());

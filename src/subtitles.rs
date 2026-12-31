@@ -36,6 +36,19 @@ impl SubtitleSize {
     }
 }
 
+/// Height on the screen in percent, `PLACE_NORMAL` as it always was.
+pub const PLACE_NORMAL: usize = 25;
+pub const PLACE_MAX: usize = 70;
+
+/// subtitleBottomPlacement(): pixels from the edge. Nuvio TV counts from -20 to 50, normal is 5.
+pub const fn bottom_px(place: usize) -> usize {
+    let v = place as i32 - 20;
+    let pad = if v > 0 { 1080 * v / 400 } else { 0 };
+    let part = 60 + v * 4; // of a thousand
+    let part = if part < 0 { 0 } else if part > 400 { 400 } else { part };
+    (pad + (1080 - pad) * part / 1000) as usize
+}
+
 /// The next step of 10% for the background, and its name.
 pub fn box_step(percent: usize, up: bool) -> usize {
     if up { (percent + 10).min(100) } else { percent.saturating_sub(10) }
@@ -48,24 +61,36 @@ pub fn box_label(percent: usize) -> String {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SubtitleStyle {
     pub color_rgba: u32,       // Crisp white #FFFFFFFF
-    pub shadow_rgba: u32,      // Soft dark drop shadow
+    pub shadow_argb: u32,      // Soft dark drop shadow
     pub shadow_offset_px: u8,  // 2px drop shadow
     pub bg_box_opacity: u8,    // 0 = completely transparent (Netflix default)
     pub font_size_1080p: u16,  // 48px clean TV readability
     pub bottom_margin_px: u16, // 72px safe bottom margin
-    pub semi_bold: bool,
+    pub weight: i32,
+    /// All of the text in percent, not the box.
+    pub opacity: u8,
+    /// Pixels around the letters, 0 is none.
+    pub outline_px: u8,
+    pub outline_argb: u32,
+    pub box_rgb: u32,
+    pub box_round: u8,
 }
 
 impl SubtitleStyle {
     pub const fn netflix_default() -> Self {
         Self {
             color_rgba: 0xFFFF_FFFF,
-            shadow_rgba: 0x0000_00CC,
+            shadow_argb: 0xCC00_0000,
             shadow_offset_px: 2,
             bg_box_opacity: 0,
             font_size_1080p: 48,
-            bottom_margin_px: 72,
-            semi_bold: true,
+            bottom_margin_px: bottom_px(PLACE_NORMAL) as u16,
+            weight: 600,
+            opacity: 100,
+            outline_px: 0,
+            outline_argb: 0xFF00_0000,
+            box_rgb: 0,
+            box_round: 8,
         }
     }
 
@@ -77,6 +102,16 @@ impl SubtitleStyle {
     /// 0 to 100 percent, 0 is no background.
     pub fn set_box(&mut self, percent: usize) {
         self.bg_box_opacity = (percent.min(100) * 255 / 100) as u8;
+    }
+
+    /// For HDR films: `percent` as in Nuvio TV's hdrBrightnessFactor().
+    pub fn dimmed(mut self, percent: usize) -> Self {
+        let k = 70 * percent.min(100) as u32 + 3000;
+        let dim = |c: u32| c & 0xFF00_0000 | [16, 8, 0].iter().fold(0, |o, s| o | (((c >> s & 255) * k + 5000) / 10_000) << s);
+        self.color_rgba = dim(self.color_rgba);
+        self.outline_argb = dim(self.outline_argb);
+        self.box_rgb = dim(self.box_rgb);
+        self
     }
 
     pub fn box_percent(&self) -> usize {

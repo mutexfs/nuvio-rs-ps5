@@ -81,6 +81,12 @@ pub fn set_own(file: Vec<u8>) -> bool {
     }
 }
 
+/// Another font than Nuvio's is in use for subtitles.
+#[allow(static_mut_refs)]
+pub fn has_own() -> bool {
+    unsafe { !OWN.is_empty() }
+}
+
 /// While on, text is written in the user's own font. Only subtitles do that.
 pub fn use_own(on: bool) {
     unsafe { nuvio_font_use_own(on as c_int) }
@@ -131,6 +137,16 @@ pub fn draw_text_weight(fb: &mut [u32], x: usize, y: usize, text: &str, px: f32,
             0,
             0,
         );
+    });
+}
+
+/// One line in real pixels, for subtitles: may start outside, and the layer may be lower than the screen.
+pub fn draw_line_at(fb: &mut [u32], rows: usize, x: i32, y: i32, text: &str, px: f32, color: u32, weight: i32) {
+    if fb.len() < WIDTH * rows || color >> 24 == 0 {
+        return;
+    }
+    with_cstr(text, |p| unsafe {
+        let _ = nuvio_font_draw_ex(fb.as_mut_ptr(), WIDTH as c_int, rows as c_int, x, y, p, px, color, weight as c_int, 0, 0, 0, 0);
     });
 }
 

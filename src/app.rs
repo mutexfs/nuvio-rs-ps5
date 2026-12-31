@@ -288,6 +288,9 @@ pub enum SettingId {
     SubColor,
     SubBox,
     SubShadow,
+    /// The rest of how subtitles look.
+    Look(crate::panel::Control),
+    SubReset,
     Sort,
     AutoplayNext,
     SkipIntro,
@@ -514,15 +517,17 @@ fn kb_down(idx: usize, len: usize) -> usize {
     }
 }
 
-pub const SUBTITLE_COLORS: [u32; 5] = [
+pub const SUBTITLE_COLORS: [u32; 7] = [
     0xFFFF_FFFF, // white (Netflix default)
     0xFFFF_EB3B, // yellow
     0xFF64_FFDA, // cyan
     0xFF69_F0AE, // green
     0xFFFF_B74D, // amber
+    0xFFD9_D9D9, // grey and red, as on Nuvio TV
+    0xFFFF_5C5C,
 ];
 
-pub const SUBTITLE_COLOR_LABELS: [&str; 5] = ["WHITE", "YELLOW", "CYAN", "GREEN", "AMBER"];
+pub const SUBTITLE_COLOR_LABELS: [&str; 7] = ["WHITE", "YELLOW", "CYAN", "GREEN", "AMBER", "GREY", "RED"];
 
 /// The tabs of Settings: Android TV's categories, names and order. It also has Tracking;
 /// nothing here would go in it.
@@ -866,7 +871,7 @@ pub struct AppState {
     pub settings_focus: usize,
     /// The sections that are open, one bit each. Not saved.
     pub settings_open: u16,
-    pub sub_preset: SubtitleSize,
+    pub sub_look: crate::panel::Look,
     pub sub_style: SubtitleStyle,
     /// File name of the font for subtitles, empty for the built-in one, and which ones there are.
     pub sub_font: String,
@@ -874,7 +879,6 @@ pub struct AppState {
     /// Look for font files; load the chosen one.
     pub fonts_dirty: bool,
     pub font_load: bool,
-    pub sub_color_idx: usize,
     pub settings_autoplay: bool,
     pub settings_skip: bool,
     /// Number in PREVIEWS.
@@ -965,6 +969,18 @@ pub struct AppState {
     pub streambuf_ok: bool,
     pub status_line: String,
     pub loading: bool,
+}
+
+fn look_control(id: SettingId) -> Option<crate::panel::Control> {
+    use crate::panel::Control;
+    match id {
+        SettingId::SubSize => Some(Control::Size),
+        SettingId::SubColor => Some(Control::Color),
+        SettingId::SubBox => Some(Control::Background),
+        SettingId::SubShadow => Some(Control::Shadow),
+        SettingId::Look(c) => Some(c),
+        _ => None,
+    }
 }
 
 impl AppState {
@@ -1075,13 +1091,12 @@ impl AppState {
             settings_category: SettingsCategory::Account,
             settings_focus: 0,
             settings_open: 1 << Section::StreamSelection as u16,
-            sub_preset: SubtitleSize::NORMAL,
+            sub_look: crate::panel::Look::NORMAL,
             sub_style: SubtitleStyle::netflix_default(),
             sub_font: String::new(),
             fonts: Vec::new(),
             fonts_dirty: false,
             font_load: false,
-            sub_color_idx: 0,
             settings_autoplay: false,
             settings_skip: true,
             previews: 1,
@@ -3698,14 +3713,13 @@ impl AppState {
                     row(Id::AudioOutput, Choice, "Sound output", AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].1, String::from(AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].0)),
                     row(Id::AudioDelay, Slider, "Receiver delay", "Raise it when the sound comes later than the picture. Not used for stereo", format!("{} ms", self.audio_delay * AUDIO_DELAY_STEP_MS)),
                 ],
-            Section::Subtitles => alloc::vec![
+            Section::Subtitles => {
+                let mut rows = alloc::vec![
                     row(Id::SubLang, Choice, "Preferred subtitle language", "Turns on matching subtitles when playback starts", lang(self.settings_sub_lang, "Off")),
-                    row(Id::SubSize, Slider, "Subtitle size", "100% is the normal size of Nuvio on Android TV", self.sub_preset.label()),
-                    row(Id::SubFont, Choice, "Subtitle font", "Your own: put .ttf or .otf files in a folder named fonts on a USB drive", if self.sub_font.is_empty() { String::from("Nuvio") } else { String::from(self.sub_font.rsplit_once('.').map_or(self.sub_font.as_str(), |f| f.0)) }),
-                    row(Id::SubColor, Choice, "Subtitle text color", "Netflix default is white", String::from(SUBTITLE_COLOR_LABELS[self.sub_color_idx % SUBTITLE_COLOR_LABELS.len()])),
-                    row(Id::SubBox, Slider, "Subtitle background", "A dark box behind the text. 100% lets nothing shine through", crate::subtitles::box_label(self.sub_style.box_percent())),
-                    row(Id::SubShadow, Toggle(self.sub_style.shadow_offset_px > 0), "Subtitle drop shadow", "Soft dark shadow behind subtitle text", none()),
-                ],
+                ];
+                rows.extend(self.look_rows());
+                rows
+            }
             Section::Video => {
                 let mut rows = alloc::vec![
                     row(Id::Hdr, Choice, "Picture output", if self.settings_hdr != self.hdr_started { "Restart Nuvio to finish the change" } else if self.settings_hdr { "For a TV without HDR choose SDR only. HDR films are then converted" } else { "HDR films are converted. If the TV stays in HDR, set HDR on the PS5 to On When Supported" }, String::from(if self.settings_hdr { "HDR" } else { "SDR only" })),
@@ -3773,18 +3787,43 @@ impl AppState {
         self.settings_rows().into_iter().nth(self.settings_focus)
     }
 
-    pub fn subtitle_look(&self) -> crate::panel::Look {
-        crate::panel::Look {
-            size: self.sub_preset,
-            color: self.sub_color_idx,
-            background: self.sub_style.box_percent(),
-            shadow: self.sub_style.shadow_offset_px > 0,
+    /// Font, size and so on: the same list as in the player.
+    fn look_rows(&self) -> Vec<SettingRow> {
+        use crate::panel::Control;
+        let mut rows = Vec::new();
+        for c in self.sub_look.controls() {
+            let id = match c {
+                Control::Size => SettingId::SubSize,
+                Control::Color => SettingId::SubColor,
+                Control::Background => SettingId::SubBox,
+                Control::Shadow => SettingId::SubShadow,
+                Control::Font => SettingId::SubFont,
+                Control::Reset => SettingId::SubReset,
+                _ => SettingId::Look(c),
+            };
+            let (title, about) = c.setting();
+            let (kind, value) = match c {
+                Control::Font => (SettingKind::Choice, crate::panel::font_name(&self.sub_font)),
+                Control::Reset => (SettingKind::Action, String::new()),
+                _ => (if c.slider() { SettingKind::Slider } else { SettingKind::Choice }, self.sub_look.value(c)),
+            };
+            rows.push(SettingRow { id, kind, title, subtitle: about, value });
         }
+        rows
+    }
+
+    fn change_look(&mut self, c: crate::panel::Control, up: bool) {
+        let mut look = self.sub_look;
+        look.change(c, if up { 1 } else { -1 });
+        self.set_subtitle_look(look);
+    }
+
+    pub fn subtitle_look(&self) -> crate::panel::Look {
+        self.sub_look
     }
 
     pub fn set_subtitle_look(&mut self, look: crate::panel::Look) {
-        self.sub_preset = look.size;
-        self.sub_color_idx = look.color;
+        self.sub_look = look;
         self.sub_style = look.style();
     }
 
@@ -3800,11 +3839,11 @@ impl AppState {
         let step = |v: usize, len: usize| if up { (v + 1).min(len - 1) } else { v.saturating_sub(1) };
         match id {
             SettingId::Connections => self.net_conns = step(self.net_conns.max(1) as usize - 1, MAX_CONNS as usize) as u8 + 1,
-            SettingId::SubSize => {
-                self.sub_preset = self.sub_preset.step(up);
-                self.sub_style = self.sub_style.with_preset(self.sub_preset);
+            SettingId::SubSize | SettingId::SubBox | SettingId::SubShadow | SettingId::Look(_) => {
+                if let Some(c) = look_control(id) {
+                    self.change_look(c, up);
+                }
             }
-            SettingId::SubBox => self.sub_style.set_box(crate::subtitles::box_step(self.sub_style.box_percent(), up)),
             SettingId::AudioDelay => self.audio_delay = step(self.audio_delay, 16),
             SettingId::BufferSize => self.buffer_idx = step(self.buffer_idx, BUFFER_SIZES_MB.len()),
             SettingId::StartBuffer => self.start_buffer_idx = step(self.start_buffer_idx, START_BUFFER_SEC.len()),
@@ -3856,23 +3895,21 @@ impl AppState {
             SettingId::UpdateNotice => self.update_on = !self.update_on,
             SettingId::MenuSharp => self.menu_sharp = !self.menu_sharp,
             SettingId::MenuSounds => self.menu_sounds = (self.menu_sounds + 1) % MENU_SOUNDS.len(),
-            SettingId::SubColor => {
-                self.sub_color_idx = (self.sub_color_idx + 1) % SUBTITLE_COLORS.len();
-                self.sub_style.color_rgba = SUBTITLE_COLORS[self.sub_color_idx];
+            // A slider moves with Left and Right.
+            SettingId::SubColor | SettingId::Look(_) => match look_control(id) {
+                Some(c) if !c.slider() => self.change_look(c, true),
+                _ => return AppAction::None,
+            },
+            SettingId::SubReset => {
+                self.set_subtitle_look(crate::panel::Look::NORMAL);
+                self.font_load |= !self.sub_font.is_empty();
+                self.sub_font.clear();
+                self.toast = String::from("Subtitles look as they did at first.");
             }
             SettingId::SubFont => {
-                if self.fonts.is_empty() && self.sub_font.is_empty() {
-                    self.fonts_dirty = true;
-                    self.toast = String::from("No fonts found. Put them in a folder named fonts on a USB drive.");
-                    return AppAction::None;
-                }
-                // The built-in one, then every file, then around again.
-                let next = self.fonts.iter().position(|f| *f == self.sub_font).map_or(0, |i| i + 1);
-                self.sub_font = if self.sub_font.is_empty() || next > 0 { self.fonts.get(next).cloned().unwrap_or_default() } else { String::new() };
+                self.fonts_dirty |= self.fonts.is_empty();
+                self.sub_font = crate::panel::next_font(&self.sub_font, &self.fonts, 1);
                 self.font_load = true;
-            }
-            SettingId::SubShadow => {
-                self.sub_style.shadow_offset_px = if self.sub_style.shadow_offset_px == 0 { 2 } else { 0 };
             }
             SettingId::Sort => self.sort_by(self.sort_order.toggle()),
             SettingId::AutoplayNext => self.settings_autoplay = !self.settings_autoplay,
@@ -3945,7 +3982,7 @@ impl AppState {
                 self.settings_open ^= 1 << part as u16;
                 return AppAction::None;
             }
-            SettingId::SubSize | SettingId::SubBox | SettingId::AudioDelay | SettingId::Connections | SettingId::BufferSize | SettingId::StartBuffer | SettingId::Info => {
+            SettingId::SubSize | SettingId::SubBox | SettingId::SubShadow | SettingId::AudioDelay | SettingId::Connections | SettingId::BufferSize | SettingId::StartBuffer | SettingId::Info => {
                 return AppAction::None;
             }
         }
@@ -3967,12 +4004,22 @@ impl AppState {
             ("update_hidden", json::s(&self.update_hidden)),
             ("seen_version", json::s(VERSION)),
             ("update_checked", json::num(self.update_checked as f64)),
-            ("sub_size", json::s(&self.sub_preset.label())),
-            ("sub_color", n(self.sub_color_idx)),
-            ("sub_box", json::boolean(self.sub_style.bg_box_opacity > 0)),
-            ("sub_box_percent", n(self.sub_style.box_percent())),
+            ("sub_size", json::s(&self.sub_look.size.label())),
+            ("sub_color", n(self.sub_look.color)),
+            ("sub_box", json::boolean(self.sub_look.background > 0)),
+            ("sub_box_percent", n(self.sub_look.background)),
+            ("sub_box_color", n(self.sub_look.box_color)),
+            ("sub_box_round", n(self.sub_look.round)),
+            ("sub_weight", n(self.sub_look.weight)),
+            ("sub_opacity", n(self.sub_look.opacity)),
+            ("sub_place", n(self.sub_look.place)),
+            ("sub_outline", n(self.sub_look.outline)),
+            ("sub_outline_color", n(self.sub_look.outline_color)),
+            ("sub_shadow_percent", n(self.sub_look.shadow)),
+            ("sub_shadow_size", n(self.sub_look.shadow_size)),
+            ("sub_hdr", n(self.sub_look.hdr)),
             ("sub_font", json::s(&self.sub_font)),
-            ("sub_shadow", json::boolean(self.sub_style.shadow_offset_px > 0)),
+            ("sub_shadow", json::boolean(self.sub_look.shadow > 0)),
             ("sort", json::s(self.sort_order.label())),
             ("autoplay_next", json::boolean(self.settings_autoplay)),
             ("previews", n(self.previews)),
@@ -4020,8 +4067,7 @@ impl AppState {
             }
         }
         if let Some(size) = text("sub_size").and_then(SubtitleSize::parse) {
-            self.sub_preset = size;
-            self.sub_style = self.sub_style.with_preset(size);
+            self.sub_look.size = size;
         }
         if let Some(want) = text("sort") {
             for o in [SortOrder::SizeDesc, SortOrder::SizeAsc, SortOrder::QualityHdr] {
@@ -4048,15 +4094,31 @@ impl AppState {
         self.update_checked = v.get("update_checked").and_then(Value::as_f64).unwrap_or(0.0) as i64;
         self.menu_sounds = num("menu_sounds").filter(|&i| i < MENU_SOUNDS.len()).unwrap_or(self.menu_sounds);
         self.seen_sign_in = flag("seen_sign_in", false);
-        if let Some(i) = num("sub_color").filter(|&i| i < SUBTITLE_COLORS.len()) {
-            self.sub_color_idx = i;
-            self.sub_style.color_rgba = SUBTITLE_COLORS[i];
+        {
+            use crate::panel as pn;
+            let was = pn::Look::NORMAL;
+            let pick = |k: &str, len: usize, else_: usize| num(k).filter(|&i| i < len).unwrap_or(else_);
+            let ten = |k: &str, else_: usize| num(k).map_or(else_, |p| p.min(100) / 10 * 10);
+            self.sub_look = pn::Look {
+                size: self.sub_look.size,
+                color: pick("sub_color", SUBTITLE_COLORS.len(), self.sub_look.color),
+                // Up to 0.14.9 these two were only on or off.
+                background: ten("sub_box_percent", if flag("sub_box", false) { 60 } else { 0 }),
+                shadow: ten("sub_shadow_percent", if flag("sub_shadow", true) { was.shadow } else { 0 }),
+                shadow_size: pick("sub_shadow_size", 9, was.shadow_size).max(1),
+                box_color: pick("sub_box_color", pn::BOX_COLORS.len(), 0),
+                round: pick("sub_box_round", 25, was.round) / 4 * 4,
+                weight: pick("sub_weight", pn::WEIGHTS.len(), was.weight),
+                opacity: ten("sub_opacity", 100).max(10),
+                place: pick("sub_place", crate::subtitles::PLACE_MAX + 1, was.place) / 5 * 5,
+                outline: pick("sub_outline", 6, 0),
+                outline_color: pick("sub_outline_color", pn::OUTLINE_COLORS.len(), 0),
+                hdr: ten("sub_hdr", 100),
+            };
+            self.sub_style = self.sub_look.style();
         }
-        // Up to 0.14.9 it was only on or off.
-        self.sub_style.set_box(num("sub_box_percent").map_or(if flag("sub_box", false) { 60 } else { 0 }, |p| p.min(100) / 10 * 10));
         self.sub_font = text("sub_font").filter(|f| !f.contains('/') && !f.starts_with('.')).map(String::from).unwrap_or_default();
         self.font_load = !self.sub_font.is_empty();
-        self.sub_style.shadow_offset_px = if flag("sub_shadow", true) { 2 } else { 0 };
         self.settings_autoplay = flag("autoplay_next", self.settings_autoplay);
         self.settings_skip = flag("skip_intro", true);
         self.previews = num("previews").filter(|&i| i < PREVIEWS.len()).unwrap_or(if flag("previews_ahead", false) { 2 } else { 1 });

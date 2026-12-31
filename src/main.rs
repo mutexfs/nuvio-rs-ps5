@@ -705,14 +705,30 @@ const FONT_MAX: usize = 32 * 1024 * 1024;
 /// Loads the chosen subtitle font. A file that crashes the app is only tried once.
 fn load_font(fd: c_int, state: &mut AppState) {
     state.font_load = false;
+    let problem = try_font(fd, &state.sub_font);
+    if !problem.is_empty() {
+        state.sub_font.clear();
+        state.settings_dirty = true;
+        state.toast = String::from(problem);
+    }
+}
+
+/// Empty when it is in use now. Otherwise what is wrong, and Nuvio's own is used.
+fn try_font(fd: c_int, name: &str) -> &'static str {
     let mark = format!("{}/.trying", FONTS);
     let mut problem = "";
-    if state.sub_font.is_empty() {
+    if let Some(f) = panel::FONTS.iter().find(|f| f.0 == name) {
+        font::set_own(f.2.to_vec());
+        return "";
+    }
+    if name.is_empty() {
         font::set_own(Vec::new());
-    } else if fs::read_file(&mark, 4).map_or(false, |b| !b.is_empty()) {
+        return "";
+    }
+    if fs::read_file(&mark, 4).map_or(false, |b| !b.is_empty()) {
         problem = "That font does not work, so subtitles use Nuvio's own again.";
     } else {
-        let file = fs::read_file(&format!("{}/{}", FONTS, state.sub_font), FONT_MAX + 1).unwrap_or_default();
+        let file = fs::read_file(&format!("{}/{}", FONTS, name), FONT_MAX + 1).unwrap_or_default();
         let size = file.len();
         fs::write_file(&mark, b"1");
         if size == 0 || size > FONT_MAX || !font::set_own(file) {
@@ -723,10 +739,8 @@ fn load_font(fd: c_int, state: &mut AppState) {
     fs::write_file(&mark, b"");
     if !problem.is_empty() {
         font::set_own(Vec::new());
-        state.sub_font.clear();
-        state.settings_dirty = true;
-        state.toast = String::from(problem);
     }
+    problem
 }
 
 fn request_search(state: &AppState, feeds: &mut Feeds, query: &str) {
@@ -1966,6 +1980,8 @@ fn panel_tracks(tracks: &[player_tracks::NuvioTrackInfo], kind: i32) -> Vec<pane
 
 /// Settings the player applies when a video opens.
 struct PlayPrefs {
+    sub_font: String,
+    fonts: Vec<String>,
     look: Look,
     palette: theme::Palette,
     buffer_mb: u16,
@@ -2003,6 +2019,11 @@ struct PlayPrefs {
     auto_next: bool,
 }
 
+/// Text on an HDR film can be much brighter than on others, so it has a brightness of its own.
+fn looks(look: &Look, film_hdr: bool) -> subtitles::SubtitleStyle {
+    if film_hdr { look.style().dimmed(look.hdr) } else { look.style() }
+}
+
 /// What is worth keeping about a running video.
 struct Watched<'a> {
     pos_ms: i64,
@@ -2010,7 +2031,7 @@ struct Watched<'a> {
     ended: bool,
     keep: &'a TrackKeep,
     sound: Option<(usize, usize)>,
-    look: Option<Look>,
+    look: Option<(Look, &'a str)>,
     stats_line: bool,
 }
 
@@ -2026,8 +2047,9 @@ fn note_watched(fd: c_int, state: &mut AppState, played: &Option<Choice>, w: &Wa
         state.stats_line = w.stats_line;
         state.settings_dirty = true;
     }
-    if let Some(look) = w.look {
+    if let Some((look, font)) = w.look {
         state.set_subtitle_look(look);
+        state.sub_font = String::from(font); // in use already
         state.settings_dirty = true;
     }
     if robot::active() || w.pos_ms <= 0 {
@@ -2067,7 +2089,7 @@ struct PlayResult {
     /// Sound output and receiver delay in ms, when changed in the player.
     sound: Option<(usize, usize)>,
     /// The same for the look of the subtitles.
-    look: Option<Look>,
+    look: Option<(Look, String)>,
     /// None when nothing was played.
     stats_line: Option<bool>,
 }
@@ -2547,6 +2569,8 @@ unsafe fn run_playback_loop(
         prefs.look,
     );
     tracks_panel.sub_ms = keep.sub_ms;
+    tracks_panel.font = prefs.sub_font.clone();
+    tracks_panel.fonts = prefs.fonts.clone();
     tracks_panel.looking = outside_left > 0;
     nuvio_player_set_subtitle_delay(keep.sub_ms);
     let mut save_at = 0i64;
@@ -2555,6 +2579,7 @@ unsafe fn run_playback_loop(
     let mut tune_at = 0i64;
     let mut sound: Option<(usize, usize)> = None;
     let mut look: Option<Look> = None;
+    let mut film_hdr = false;
     let mut cross_hold = Hold::new();
     let mut sub_image = false;
     let mut dirty = true;
@@ -2588,7 +2613,7 @@ unsafe fn run_playback_loop(
         if !loading && now >= save_at {
             // Not in the middle of a jump: the place is not final then.
             if save_at > 0 && scrub.is_none() && st != PLAYER_SEEKING {
-                save(&Watched { pos_ms, dur_ms, ended: false, keep: &keep, sound, look, stats_line });
+                save(&Watched { pos_ms, dur_ms, ended: false, keep: &keep, sound, look: look.map(|l| (l, tracks_panel.font.as_str())), stats_line });
             }
             save_at = now + 60_000;
         }
@@ -2890,10 +2915,15 @@ unsafe fn run_playback_loop(
                         keep.sub_ms = tracks_panel.sub_ms;
                         save_at = now + 2000;
                     }
-                    Act::Changed(_) => {
+                    Act::Changed(c) => {
+                        if c == Control::Font || c == Control::Reset {
+                            if !try_font(fd, &tracks_panel.font).is_empty() {
+                                tracks_panel.font.clear();
+                            }
+                        }
                         look = Some(tracks_panel.look);
                         save_at = now + 2000;
-                        sub_style = tracks_panel.look.style();
+                        sub_style = looks(&tracks_panel.look, film_hdr);
                     }
                 }
             }
@@ -3088,6 +3118,11 @@ unsafe fn run_playback_loop(
             hud_at = now;
             nuvio_player_stats(&mut stats, (stats_line && !prefs.source.drive) as c_int);
             meter.step(&stats, now);
+            if film_hdr != (stats.hdr_out > 0) {
+                film_hdr = !film_hdr;
+                sub_style = looks(&tracks_panel.look, film_hdr);
+                dirty = true;
+            }
             if stats_line && robot::active() {
                 let words: Vec<String> = meter.line(prefs.source.drive).iter().map(|i| format!("{} {}{}", i.label, i.value, if i.bad { "!" } else { "" })).collect();
                 log_bytes(fd, format!("[stats] {} (player {} ms, helper {} MB)", words.join(" | "), stats.buffer_ms, stats.ahead_bytes >> 20).as_bytes());
@@ -3155,7 +3190,7 @@ unsafe fn run_playback_loop(
                 gfx::render_track_panel(osd_fb, &tracks_panel, &prefs.palette);
                 // What the choice looks like, right away.
                 if !subtitle.is_empty() {
-                    gfx::render_subtitle(osd_fb, &subtitle, &sub_style, 30);
+                    gfx::render_subtitle(osd_fb, &subtitle, &sub_style, if tracks_panel.placing() { sub_style.bottom_margin_px as usize } else { 30 });
                 }
             } else if info_open {
                 let track = |sel: i32| tracks.iter().find(|t| t.stream_index == sel);
@@ -3220,7 +3255,7 @@ unsafe fn run_playback_loop(
                     let status = if prefs.auto_next && card_armed { format!("Playing in {}s", (card_left + 999) / 1000) } else { String::new() };
                     gfx::render_next_card(osd_fb, images, &n.label, &n.picture, &status, osd_on, &prefs.palette);
                     if !subtitle.is_empty() {
-                        gfx::render_subtitle(osd_fb, &subtitle, &sub_style, gfx::next_card_clearance(osd_on));
+                        gfx::render_subtitle(osd_fb, &subtitle, &sub_style, gfx::next_card_clearance(osd_on).max(sub_style.bottom_margin_px as usize));
                     }
                 }
                 if sub_image && !waiting && look_state < 0 && !row.on() && chapter_menu.is_none() {
@@ -3289,7 +3324,7 @@ unsafe fn run_playback_loop(
     if loading {
         pos_ms = 0;
     }
-    PlayResult { status: format!("STOPPED {}", title), error, ended, next: go_next, pos_ms, dur_ms, keep, sound, look, stats_line: Some(stats_line) }
+    PlayResult { status: format!("STOPPED {}", title), error, ended, next: go_next, pos_ms, dur_ms, keep, sound, look: look.map(|l| (l, tracks_panel.font.clone())), stats_line: Some(stats_line) }
 }
 
 /// The time and when the video ends, in the top right corner. This player has one speed.
@@ -3444,6 +3479,8 @@ fn run_interactive_ui(
                         if let Some(url) = net::playback_url(arg, state.net_conns) {
                             let prefs = PlayPrefs {
                                 look: state.subtitle_look(),
+                                sub_font: state.sub_font.clone(),
+                                fonts: state.fonts.clone(),
                                 palette: theme::Palette::for_theme(state.theme, state.oled_true_black),
                                 buffer_mb: state.buffer_mb(),
                                 previews: 1,
@@ -3715,6 +3752,8 @@ fn run_interactive_ui(
                                 let next_up = if is_trailer || file_from.is_some() { None } else { state.next_up() };
                                 let prefs = PlayPrefs {
                                     look: state.subtitle_look(),
+                                sub_font: state.sub_font.clone(),
+                                fonts: state.fonts.clone(),
                                     palette: theme::Palette::for_theme(state.theme, state.oled_true_black),
                                     buffer_mb: state.buffer_mb(),
                                     start_buffer_sec: state.start_buffer_sec(),
@@ -3772,7 +3811,7 @@ fn run_interactive_ui(
                                     state.start_over = false;
                                 }
                                 // A trailer leaves no trace, apart from changed sound settings.
-                                note_watched(fd, state, &played, &Watched { pos_ms: if is_trailer { 0 } else { r.pos_ms }, dur_ms: r.dur_ms, ended: r.ended, keep: &r.keep, sound: r.sound, look: r.look, stats_line: r.stats_line.unwrap_or(state.stats_line) });
+                                note_watched(fd, state, &played, &Watched { pos_ms: if is_trailer { 0 } else { r.pos_ms }, dur_ms: r.dur_ms, ended: r.ended, keep: &r.keep, sound: r.sound, look: r.look.as_ref().map(|l| (l.0, l.1.as_str())), stats_line: r.stats_line.unwrap_or(state.stats_line) });
                                 if robot::active() {
                                     log_bytes(fd, format!("[robot] player closed: {} {}", r.status, r.error).as_bytes());
                                 }

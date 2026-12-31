@@ -131,7 +131,7 @@ Nuvio RS stands on other people's work:
 - [**nuvio-pro-ps5**](https://github.com/speed-y/nuvio-pro-ps5): the earlier Nuvio for PS5
 - [TVmaze](https://www.tvmaze.com): cast photos, their series and episode lengths (CC BY-SA)
 - [Wikipedia](https://en.wikipedia.org): the texts about actors (CC BY-SA)
-- FFmpeg, dav1d, Mbed TLS, libwebp, stb, zlib and Inter
+- FFmpeg, dav1d, Mbed TLS, libwebp, stb, zlib, and the fonts Inter and Noto
 
 The full list with licences is in [`THIRD_PARTY.md`](THIRD_PARTY.md).
 

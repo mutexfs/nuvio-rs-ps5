@@ -1821,26 +1821,29 @@ fn run_tests() {
     // Subtitle font: none yet, then around the list. A font that is gone goes back to the built-in one.
     st.settings_focus = row(&st, app::SettingId::SubFont);
     st.handle_key(NavKey::Select);
-    assert!(st.sub_font.is_empty() && !st.toast.is_empty() && !st.font_load);
+    assert!(st.sub_font == "serif" && st.font_load && st.focused_setting().unwrap().value == "Serif");
+    st.sub_font.clear();
     st.fonts = vec!["A b.ttf".into(), "c.otf".into()];
     let mut seen = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..5 {
         st.handle_key(NavKey::Select);
         seen.push(st.focused_setting().unwrap().value);
     }
-    assert_eq!((seen, st.font_load), (vec!["A b".to_string(), "c".into(), "Nuvio".into()], true));
+    assert_eq!((seen, st.font_load), (vec!["Serif".to_string(), "Mono".into(), "A b".into(), "c".into(), "Nuvio".into()], true));
     st.sub_font = "gone.ttf".into();
     st.handle_key(NavKey::Select);
     assert!(st.sub_font.is_empty());
     st.settings_focus = row(&st, app::SettingId::SubColor);
     st.handle_key(NavKey::Select);
-    assert_eq!(st.sub_color_idx, 1);
+    assert_eq!(st.sub_look.color, 1);
     st.settings_focus = row(&st, app::SettingId::SubShadow);
-    st.handle_key(NavKey::Select);
+    for _ in 0..9 { st.handle_key(NavKey::Left); }
     assert_eq!(st.sub_style.shadow_offset_px, 0);
+    st.settings_focus = row(&st, app::SettingId::SubShadow);
+    subtitle_looks();
     st.settings_focus = row(&st, app::SettingId::SubSize);
     st.handle_key(NavKey::Right);
-    assert_eq!((st.sub_preset.0, st.sub_style.font_size_1080p), (110, 52));
+    assert_eq!((st.sub_look.size.0, st.sub_style.font_size_1080p), (110, 52));
     for (old, want) in [("SMALL (40PX)", Some(80)), ("MEDIUM (48PX)", Some(100)), ("LARGE (56PX)", Some(120)), ("150%", Some(150)), ("900%", None), ("%", None), ("", None)] {
         assert_eq!(subtitles::SubtitleSize::parse(old).map(|s| s.0), want, "{}", old);
     }
@@ -2765,6 +2768,100 @@ fn render_previews() {
     p.col = 2;
     p.plus = true;
     shot("/work/previews/player_subtitles2.png", &p, "");
+    p.sub_sel = 12;
+    for (i, (font, look)) in [
+        ("", panel::Look { outline: 3, shadow: 0, weight: 2, color: 1, ..panel::Look::NORMAL }),
+        ("serif", panel::Look { weight: 2, background: 70, box_color: 4, round: 24, ..panel::Look::NORMAL }),
+        ("mono", panel::Look { opacity: 50, outline: 2, place: 45, ..panel::Look::NORMAL }),
+        ("", panel::Look { shadow_size: 6, shadow: 60, weight: 0, size: subtitles::SubtitleSize(150), ..panel::Look::NORMAL }),
+    ].iter().enumerate() {
+        font::set_own(panel::FONTS.iter().find(|f| f.0 == *font).map_or(Vec::new(), |f| f.2.to_vec()));
+        p.font = (*font).into();
+        p.look = *look;
+        p.control_row = [7, 9, 6, 0][i];
+        shot(&format!("/work/previews/subtitle_look_{}.png", i), &p, "This is how the subtitles look.\nAnd a second line.");
+    }
+    font::set_own(Vec::new());
+}
+
+/// Everything about how subtitles look: the values, saving, the normal look, and drawing.
+fn subtitle_looks() {
+    use panel::{Control, Look};
+    // As before this could be changed.
+    let was = subtitles::SubtitleStyle::netflix_default();
+    assert_eq!(Look::NORMAL.style(), was);
+    assert_eq!((was.bottom_margin_px, subtitles::bottom_px(0), subtitles::bottom_px(subtitles::PLACE_MAX)), (98, 0, 380));
+    assert!((1..=70).all(|p| subtitles::bottom_px(p) >= subtitles::bottom_px(p - 1)));
+    // To both ends, and saved and read again at every step.
+    let mut st = AppState::new();
+    for up in [1, -1] {
+        for _ in 0..12 {
+            for c in [Control::Size, Control::Color, Control::Background, Control::Shadow, Control::Weight, Control::Opacity, Control::Place, Control::Outline, Control::OutlineColor, Control::BoxColor, Control::Round, Control::ShadowSize, Control::Hdr] {
+                let mut l = st.subtitle_look();
+                l.change(c, up);
+                assert!(!l.value(c).is_empty());
+                st.set_subtitle_look(l);
+            }
+            let mut other = AppState::new();
+            other.apply_settings_json(st.settings_to_json().as_bytes());
+            assert_eq!((other.subtitle_look(), other.sub_style), (st.subtitle_look(), st.sub_style));
+        }
+    }
+    // Settings from before, broken ones, and none.
+    st.apply_settings_json(br#"{"sub_box":true,"sub_shadow":false,"sub_color":2}"#);
+    let l = st.subtitle_look();
+    assert_eq!((l.background, l.shadow, l.color, l.weight, l.place), (60, 0, 2, 1, subtitles::PLACE_NORMAL));
+    st.apply_settings_json(br#"{"sub_weight":9,"sub_opacity":0,"sub_place":999,"sub_outline":77,"sub_shadow_size":0,"sub_box_round":500,"sub_hdr":4000}"#);
+    let l = st.subtitle_look();
+    assert_eq!((l.weight, l.opacity, l.place, l.outline, l.shadow_size, l.round, l.hdr), (1, 10, subtitles::PLACE_NORMAL, 0, 1, 8, 100));
+    // Reset, also the font.
+    st.sub_font = "serif".into();
+    st.activate_setting(app::SettingId::SubReset);
+    assert!(st.subtitle_look() == Look::NORMAL && st.sub_font.is_empty() && st.font_load);
+    let mut p = sample_panel();
+    p.fonts = vec!["x.ttf".into()];
+    p.open(1, 12);
+    p.tab = panel::Tab::Subtitles;
+    p.open(1, 12);
+    p.col = 2;
+    p.plus = true;
+    let mut go = |p: &mut panel::Panel, c: Control, n: usize| {
+        p.control_row = p.controls().iter().position(|x| *x == c).unwrap();
+        for _ in 0..n { assert_eq!(p.key(NavKey::Select, false), panel::Act::Changed(c)); assert_eq!(p.controls()[p.control_row], c); }
+    };
+    go(&mut p, Control::Font, 3);
+    assert_eq!((p.font.as_str(), p.value(Control::Font).as_str(), p.value(Control::Reset).as_str()), ("x.ttf", "x", "Changed"));
+    go(&mut p, Control::Outline, 9);
+    assert!(p.controls().contains(&Control::OutlineColor) && p.look.outline == 5);
+    p.plus = false;
+    go(&mut p, Control::Outline, 9);
+    assert!(!p.controls().contains(&Control::OutlineColor));
+    go(&mut p, Control::Place, 1);
+    assert!(p.placing());
+    go(&mut p, Control::Reset, 1);
+    assert!(p.look == Look::NORMAL && p.font.is_empty() && !p.placing());
+    // HDR: 100 changes nothing, 0 leaves 30 percent.
+    assert_eq!((was.dimmed(100), was.dimmed(0).color_rgba), (was, 0xFF4D_4D4D));
+    // Drawn: opacity is right in the middle of a letter, nothing falls outside at any place and size.
+    for (opacity, want) in [(100, 255), (50, 127), (10, 25)] {
+        let mut fb = vec![0u32; W * H];
+        gfx::render_subtitle(&mut fb, "MMMM", &Look { opacity, outline: 3, ..Look::NORMAL }.style(), 98);
+        let most = fb.iter().map(|p| p >> 24).max().unwrap();
+        assert_eq!(most, want, "{}", opacity);
+        assert!(opacity == 100 || fb.iter().all(|p| p >> 24 <= want));
+    }
+    for place in [0, 25, 70] {
+        for size in [50, 200] {
+            for opacity in [50, 100] {
+                let mut fb = vec![0u32; W * H];
+                let s = Look { place, size: subtitles::SubtitleSize(size), opacity, outline: 5, background: 50, shadow_size: 8, ..Look::NORMAL }.style();
+                for text in ["One line", "A long line that has to be cut into more than one because it is too wide for any screen at this size\nand another\nand one more\nand the last"] {
+                    gfx::render_subtitle(&mut fb, text, &s, s.bottom_margin_px as usize);
+                }
+            }
+        }
+    }
+    println!("PASS subtitle looks");
 }
 
 fn sample_panel() -> panel::Panel {
@@ -2786,7 +2883,7 @@ fn sample_panel() -> panel::Panel {
     for (i, l) in ["Arabic", "Chinese", "Danish", "Finnish", "French", "German", "Greek", "Hebrew", "Spanish"].iter().enumerate() {
         subs.push(t(20 + i as i32, l, "", "", "PGS", false));
     }
-    let look = panel::Look { size: subtitles::SubtitleSize::NORMAL, color: 0, background: 0, shadow: true };
+    let look = panel::Look::NORMAL;
     panel::Panel::new(audio, subs, "English", 0, 0, look)
 }
 
@@ -3030,7 +3127,7 @@ fn test_settings_tabs() {
     // Every row of 0.15.0 before the new tabs, each exactly once.
     let mut before = vec![
         "Nuvio account", "Sync now", "Switch profile", "Sync changes to your account", "Synced add-ons",
-        "App Theme", "AMOLED black", "Menu size", "Player size", "Subtitle size", "Subtitle font", "Subtitle text color", "Subtitle background", "Subtitle drop shadow", "Sharper menus", "Menu sounds", "4K menus (experimental)",
+        "App Theme", "AMOLED black", "Menu size", "Player size", "Subtitle size", "Subtitle font", "Subtitle text color", "Subtitle background", "Subtitle drop shadow", "Subtitle thickness", "Subtitle text opacity", "Subtitle position", "Subtitle outline", "Subtitle shadow size", "Subtitle brightness in HDR", "Reset subtitle style", "Sharper menus", "Menu sounds", "4K menus (experimental)",
         "Home layout", "Poster card size",
         "Default stream sort", "Prefer Dolby Vision", "Picture output", "Restart Nuvio", "TV brightness", "Sources to show", "Add-on's own source text", "Autoplay next episode", "Skip Intro", "Try the next source", "Start the last source", "Scrubbing previews", "Playback stats", "Preferred audio language", "Sound output", "Receiver delay", "Preferred subtitle language",
         "Parallel connections", "Playback buffer", "Buffer before playing", "Reset to default", "Streaming service", "Usenet connections",
