@@ -53,8 +53,10 @@ typedef struct {
 } PvPic;
 
 /* PV_EXACT: the place the bar is at. PV_AHEAD: where it goes next. PV_FILL: collected while the
- * film plays. PV_WARM: only opens the file. */
-enum { PV_NONE, PV_EXACT, PV_AHEAD, PV_FILL, PV_WARM };
+ * film plays. PV_WARM: only opens the file. PV_TIMES: when the subtitles inside it are shown. */
+enum { PV_NONE, PV_EXACT, PV_AHEAD, PV_FILL, PV_WARM, PV_TIMES };
+
+#define PV_SUBS 64                   /* subtitle tracks of one film */
 
 /* Everything one thread needs for itself. */
 typedef struct {
@@ -97,6 +99,10 @@ static struct {
     int             next_id, fails, said;
     FILE           *store;
     PvW             w[PV_WORKERS];
+    /* For auto sync: 0 nobody asked, 1 on its way, 2 here, -1 not possible with this file. */
+    volatile int    times;
+    int             can, tries, subs;
+    struct { int stream, n; int64_t *ms; } sub[PV_SUBS];
 } g_pv = { .mtx = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER, .target = -1 };
 
 /* Told by the player: the film has all it needs for now, and where it is (ms). */
@@ -110,7 +116,8 @@ static int pv_stop(PvW *w) {
     int64_t target = g_pv.target;
     switch (w->job) {
     case PV_FILL: return target >= 0;
-    case PV_WARM: return 0;
+    case PV_WARM:
+    case PV_TIMES: return 0;
     case PV_AHEAD: return target < 0 || (w->ready && pv_gap(target, w->job_target) > 600000 && now_us() - w->job_us > 500000);
     default: return target < 0 || (w->ready && target != w->job_target && now_us() - w->job_us > PV_PATIENT);
     }
@@ -550,6 +557,39 @@ static AVFrame *pv_decode(PvW *w, AVPacket *pkt) {
     return f;
 }
 
+static void pv_times_free(void) {
+    for (int i = 0; i < g_pv.subs; i++) free(g_pv.sub[i].ms);
+    g_pv.subs = 0;
+}
+
+/* The index of the file says when each subtitle comes, pictures and texts alike. Nothing else is read. */
+static void pv_times(PvW *w) {
+    AVRational ms_tb = {1, 1000};
+    int all = 0;
+    pthread_mutex_lock(&g_pv.mtx);
+    pv_times_free();
+    for (unsigned i = 0; i < w->fmt->nb_streams && g_pv.subs < PV_SUBS; i++) {
+        AVStream *st = w->fmt->streams[i];
+        if (st->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) continue;
+        int n = avformat_index_get_entries_count(st), k = 0;
+        if (n > 40000) n = 40000;
+        int64_t *ms = n > 0 ? (int64_t *)malloc((size_t)n * sizeof(int64_t)) : NULL;
+        if (!ms) continue;
+        for (int j = 0; j < n; j++) {
+            const AVIndexEntry *e = avformat_index_get_entry(st, j);
+            if (e && e->timestamp != AV_NOPTS_VALUE) ms[k++] = av_rescale_q(e->timestamp, st->time_base, ms_tb);
+        }
+        g_pv.sub[g_pv.subs].stream = (int)i;
+        g_pv.sub[g_pv.subs].n = k;
+        g_pv.sub[g_pv.subs++].ms = ms;
+        all += k;
+    }
+    pthread_mutex_unlock(&g_pv.mtx);
+    char b[96];
+    snprintf(b, sizeof(b), "[preview] times of %d subtitle tracks: %d", g_pv.subs, all);
+    elog(b);
+}
+
 /* 0 done, -1 failed, 1 not wanted any more, -2 this file will never work. */
 static int pv_make(PvW *w, int64_t ms) {
     int64_t t0 = now_us(), got0 = w->got;
@@ -564,7 +604,8 @@ static int pv_make(PvW *w, int64_t ms) {
         return stop ? 1 : -1;
     }
     if (w->fmt->duration > 0) g_pv.dur = w->fmt->duration / 1000;
-    if (w->job != PV_WARM && !w->dec && pv_open_decoder(w) < 0) return -2;
+    if (w->job == PV_TIMES && w->ready) { pv_times(w); return 0; }
+    if (w->job != PV_WARM && w->job != PV_TIMES && !w->dec && pv_open_decoder(w) < 0) return -2;
     int64_t t_open = now_us();
 
     AVStream *st = w->fmt->streams[g_pv.vidx];
@@ -585,7 +626,8 @@ static int pv_make(PvW *w, int64_t ms) {
     if (rc < 0) return -1;
     w->ready = 1;
     g_pv.open = 1;
-    if (w->job == PV_WARM) return 0;
+    if (w->job == PV_TIMES) pv_times(w);
+    if (w->job == PV_WARM || w->job == PV_TIMES) return 0;
 
     AVPacket *pkt = av_packet_alloc();
     if (!pkt) return -1;
@@ -677,6 +719,7 @@ static int64_t pv_fill_next(PvW *w) {
 /* `mtx` held. */
 static int pv_next(PvW *w, int64_t *ms) {
     int64_t target = g_pv.target, now = now_us();
+    if (w->n == 0 && g_pv.times == 1 && now >= w->next_us) return PV_TIMES;
     if (g_pv.off || (w->n > 0 && !g_pv.open)) return PV_NONE;
     if (target < 0) {
         if (!g_pv.fill || now < w->next_us || !pv_film_fine()) return PV_NONE;
@@ -736,7 +779,11 @@ static void *pv_thread(void *arg) {
         if (rc == -1 && w->broke) rc = -2;
         pthread_mutex_lock(&g_pv.mtx);
         if (rc == -1 && !w->later && (job == PV_FILL || job == PV_AHEAD)) g_pv.hole[g_pv.holes++ % 32] = ms;
-        if (job == PV_FILL || job == PV_WARM) {
+        if (job == PV_TIMES) {
+            w->next_us = now + (rc == 0 ? 0 : 1500000);
+            if (rc == 0) g_pv.times = 2;
+            else if (rc == -2 || ++g_pv.tries >= (w->later ? 20 : 3)) g_pv.times = -1;
+        } else if (job == PV_FILL || job == PV_WARM) {
             g_pv.fill_got += w->got - got0;
             /* Never more than half of the time, and never in the way of the film. */
             int64_t rest = now - t0;
@@ -779,7 +826,7 @@ static void pv_start(void) {
     }
     pthread_attr_destroy(&a);
     g_pv.running = 1;
-    if (!g_pv.w[0].started) g_pv.off = 1;
+    if (!g_pv.w[0].started) { g_pv.off = 1; g_pv.times = -1; }
 }
 
 /* 1: pictures are collected while a film plays. 0: only while the bar moves. -1: none at all.
@@ -795,7 +842,9 @@ static void preview_film(const char *host, int port, const char *path, int64_t s
     g_pv.vidx = vidx;
     g_pv.trc = trc;
     g_pv.dv5 = dv5;
-    g_pv.off = size <= 0 || vidx < 0 || g_pv.ahead < 0;
+    g_pv.can = size > 0 && vidx >= 0;
+    g_pv.times = g_pv.tries = 0;
+    g_pv.off = !g_pv.can || g_pv.ahead < 0;
     g_pv.fails = g_pv.said = g_pv.open = 0;
     /* Someone else's server gets one request at a time. The Usenet helper has its own limit,
      * the connections the user set, and the film's pieces go first there. */
@@ -823,12 +872,39 @@ static void preview_end(void) {
     g_pv.quit = 0;
     g_pv.off = 1;
     g_pv.target = -1;
+    g_pv.can = g_pv.times = 0;
+    pv_times_free();
     while (g_pv.pics > 0) pv_drop(0);
     for (int i = 0; i < PV_WORKERS; i++) {
         for (int k = 0; k < PV_BLKS; k++) free(g_pv.w[i].blk[k].data);
         memset(&g_pv.w[i], 0, sizeof(g_pv.w[i]));
         g_pv.w[i].fd = -1;
     }
+}
+
+/* Look up when the subtitles inside the film are shown. Works with the pictures turned off too. */
+void nuvio_subtimes_ask(void) {
+    if (!g_pv.can) { g_pv.times = -1; return; }
+    pthread_mutex_lock(&g_pv.mtx);
+    if (g_pv.times <= 0) { g_pv.times = 1; g_pv.tries = 0; }
+    pthread_cond_broadcast(&g_pv.cv);
+    pthread_mutex_unlock(&g_pv.mtx);
+    pv_start();
+}
+
+/* How many times there are for this track, and up to `cap` of them in ms. -1: not here yet, -2: there are none. */
+int nuvio_subtimes(int stream, int64_t *ms, int cap) {
+    if (g_pv.times == 0 || g_pv.times == 1) return -1;
+    if (g_pv.times < 0) return -2;
+    int n = 0;
+    pthread_mutex_lock(&g_pv.mtx);
+    for (int i = 0; i < g_pv.subs; i++) {
+        if (g_pv.sub[i].stream != stream) continue;
+        n = g_pv.sub[i].n;
+        if (ms && cap > 0) memcpy(ms, g_pv.sub[i].ms, (size_t)(n < cap ? n : cap) * sizeof(int64_t));
+    }
+    pthread_mutex_unlock(&g_pv.mtx);
+    return n;
 }
 
 /* The bar is at this place now. Cheap: may be called for every picture of the film. */

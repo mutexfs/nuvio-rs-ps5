@@ -308,6 +308,8 @@ pub enum SettingId {
     MenuSize,
     PlayerSize,
     SubLang,
+    AutoSync,
+    SyncTolerance,
     AudioLang,
     AudioOutput,
     AudioDelay,
@@ -885,6 +887,10 @@ pub struct AppState {
     pub previews: usize,
     /// The line with measurements over a video.
     pub stats_line: bool,
+    /// Subtitles from outside the video get the timing of the ones inside.
+    pub auto_sync: bool,
+    /// Number in autosync::TOLERANCES.
+    pub sync_tolerance: usize,
     /// A source that does not start: go on with the next one.
     pub settings_next_source: bool,
     /// Play goes on with the source used last instead of waiting for a choice.
@@ -1101,6 +1107,8 @@ impl AppState {
             settings_skip: true,
             previews: 1,
             stats_line: false,
+            auto_sync: true,
+            sync_tolerance: crate::autosync::TOLERANCE_NORMAL,
             settings_next_source: true,
             settings_start_last: false,
             auto_source: false,
@@ -3716,7 +3724,14 @@ impl AppState {
             Section::Subtitles => {
                 let mut rows = alloc::vec![
                     row(Id::SubLang, Choice, "Preferred subtitle language", "Turns on matching subtitles when playback starts", lang(self.settings_sub_lang, "Off")),
+                    row(Id::AutoSync, Toggle(self.auto_sync), "Auto sync subtitles", "Add-on subtitles take over the timing of the subtitles inside the video", none()),
                 ];
+                if self.auto_sync {
+                    rows.push(row(Id::SyncTolerance, Choice, "Auto sync tolerance", "Keeps the timing when it is off by this much or less", match crate::autosync::TOLERANCES[self.sync_tolerance % crate::autosync::TOLERANCES.len()] {
+                        0 => String::from("Off"),
+                        n => format!("{} ms", n),
+                    }));
+                }
                 rows.extend(self.look_rows());
                 rows
             }
@@ -3919,6 +3934,8 @@ impl AppState {
             SettingId::AutoplayNext => self.settings_autoplay = !self.settings_autoplay,
             SettingId::Previews => self.previews = (self.previews + 1) % PREVIEWS.len(),
             SettingId::StatsLine => self.stats_line = !self.stats_line,
+            SettingId::AutoSync => self.auto_sync = !self.auto_sync,
+            SettingId::SyncTolerance => self.sync_tolerance = (self.sync_tolerance + 1) % crate::autosync::TOLERANCES.len(),
             SettingId::SkipIntro => self.settings_skip = !self.settings_skip,
             SettingId::NextSource => self.settings_next_source = !self.settings_next_source,
             SettingId::StartLast => self.settings_start_last = !self.settings_start_last,
@@ -4028,6 +4045,8 @@ impl AppState {
             ("autoplay_next", json::boolean(self.settings_autoplay)),
             ("previews", n(self.previews)),
             ("stats_line", json::boolean(self.stats_line)),
+            ("auto_sync", json::boolean(self.auto_sync)),
+            ("sync_tolerance", n(self.sync_tolerance)),
             ("skip_intro", json::boolean(self.settings_skip)),
             ("next_source", json::boolean(self.settings_next_source)),
             ("start_last", json::boolean(self.settings_start_last)),
@@ -4127,6 +4146,8 @@ impl AppState {
         self.settings_skip = flag("skip_intro", true);
         self.previews = num("previews").filter(|&i| i < PREVIEWS.len()).unwrap_or(if flag("previews_ahead", false) { 2 } else { 1 });
         self.stats_line = flag("stats_line", false);
+        self.auto_sync = flag("auto_sync", true);
+        self.sync_tolerance = num("sync_tolerance").filter(|&i| i < crate::autosync::TOLERANCES.len()).unwrap_or(crate::autosync::TOLERANCE_NORMAL);
         self.settings_next_source = flag("next_source", true);
         self.settings_start_last = flag("start_last", false);
         // Up to 0.14.6 this was "share" and off unless turned on. Who had it off is told once.

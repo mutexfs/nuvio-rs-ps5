@@ -55,13 +55,23 @@ int main(int c, char **v) {
     nuvio_preview_want(5000);
     if (g_pv.running || nuvio_preview_find(5000, &off) != -1) { printf("not off\n"); return 3; }
     preview_end();
-    nuvio_preview_ahead(0);
+    nuvio_preview_ahead(getenv("OFF") ? -1 : 0);
     if (getenv("AHEAD")) nuvio_preview_ahead(fine = 1);
     if (getenv("AT")) film_ms = atoll(getenv("AT"));
     preview_film("127.0.0.1", atoi(v[1]), v[2], atoll(v[3]), atoi(v[4]), atoi(v[5]), atoi(v[6]));
     int have = 0, w = 0, h = 0, exact = 0;
     for (int i = 8; i < c; i++) {
         if (strcmp(v[i], "stop") == 0) { nuvio_preview_stop(); usleep(300000); continue; }
+        if (strncmp(v[i], "subs=", 5) == 0) { /* when the subtitles of this track are shown */
+            static int64_t at[4000];
+            int k = 0, n;
+            nuvio_subtimes_ask();
+            while ((n = nuvio_subtimes(atoi(v[i] + 5), at, 4000)) == -1 && k++ < 3000) usleep(5000);
+            printf("subs n=%d", n);
+            for (int j = 0; j < n && j < 6; j++) printf(" %lld", (long long)at[j]);
+            printf("\n");
+            continue;
+        }
         if (strcmp(v[i], "filled") == 0) { /* until everything is collected */
             for (int k = 0; k < 6000 && g_pv.fill && !g_pv.off; k++) usleep(10000);
             printf("filled pics=%d fill=%d off=%d\n", g_pv.pics, g_pv.fill, g_pv.off);

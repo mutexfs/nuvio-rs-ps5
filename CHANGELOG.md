@@ -41,6 +41,10 @@
 - Sources in the add-on's own words, with its symbols and flags, so that you see the languages of the sound and the
   subtitles before you open one. The selected source opens to show all of its text. Settings, Layout, "Add-on's own
   source text". Asked for by AwysleyE (#29).
+- Auto sync, as on Android TV: subtitles from an add-on take over the timing of the ones inside the video, also when those are
+  Blu-ray pictures or in another language. It finds a delay, another film speed and scenes that were cut. The state is at
+  the bottom left of the subtitle menu. When it is not sure, nothing changes. For MKV and MP4 files; Settings, Playback,
+  Subtitles turns it off.
 - Subtitles can look as you like, in Settings and with Square while a film plays: position, thickness, font (Nuvio, Serif,
   Mono or your own), text opacity, outline, color and corners of the background, strength and size of the shadow, and a
   brightness of their own for HDR films. "Reset" brings the normal look back.

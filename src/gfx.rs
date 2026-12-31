@@ -6802,7 +6802,8 @@ pub fn render_track_panel(fb: &mut [u32], panel: &Panel, p: &Palette) {
                 let ink = if sel { p.on_secondary } else { C_WHITE };
                 let name = if !t.title.is_empty() { t.title.as_str() } else if !t.lang.is_empty() { t.lang.as_str() } else { "Subtitles" };
                 let mut bx = x + w - dp(12.0) - if sel { dp(26.0) } else { 0 };
-                for label in [if t.forced { "Forced" } else { "" }, t.badge] {
+                let synced = sel && panel.sync == Some(crate::autosync::State::Synced);
+                for label in [if t.forced { "Forced" } else { "" }, if synced { "Auto synced" } else { t.badge }] {
                     if !label.is_empty() {
                         bx -= text_width_px(label, FS_LABEL_S, WEIGHT_MEDIUM) + dp(12.0);
                         panel_badge(fb, bx, y + h / 2, label, sel, p);
@@ -6845,13 +6846,45 @@ pub fn render_track_panel(fb: &mut [u32], panel: &Panel, p: &Palette) {
             y += 8;
         }
         if panel.tab == Tab::Subtitles && panel.picture() {
-            for line in wrap_lines("These subtitles are pictures from the disc, so their look is fixed.", FS_BODY_S, WEIGHT_REGULAR, cw, 3) {
+            for line in wrap_lines("These subtitles are pictures, so their look is fixed. Others can be changed.", FS_BODY_S, WEIGHT_REGULAR, cw, 3) {
                 draw_text_shadow_weight(fb, cx, y, &line, FS_BODY_S, C_NEUTRAL_400, WEIGHT_REGULAR, 1);
                 y += 34;
             }
         }
     }
+    if let Some(state) = panel.sync.filter(|_| panel.tab == Tab::Subtitles && !placing) {
+        sync_status(fb, left, lh() - 84, state, panel.clock);
+    }
     set_zoom(size);
+}
+
+/// AutoSyncStatusIndicator()
+fn sync_status(fb: &mut [u32], x: usize, y: usize, state: crate::autosync::State, clock: u32) {
+    use crate::autosync::State;
+    let (sign, color) = match state {
+        State::Working => ("", 0xFFFF_B74D),
+        State::Synced => ("", 0xFF4C_AF50),
+        State::NotNeeded => ("\u{2192}", C_NEUTRAL_400),
+        State::NoFit => ("!", 0xFFAB_47BC),
+        State::NoReference => ("\u{2013}", C_NEUTRAL_400),
+        State::Failed => ("\u{d7}", 0xFFCF_6679),
+    };
+    let d = dp(24.0);
+    let (cx, cy) = (x + d / 2, y + 30);
+    if state == State::Working {
+        draw_spinner(fb, cx, cy, d, clock, color);
+    } else {
+        ov_rounded(fb, x, cy - d / 2, d, d, d / 2, 0x3300_0000 | color & 0xFF_FFFF);
+    }
+    if state == State::Synced {
+        draw_icon(fb, 9, cx, cy, dp(15.0), color);
+    } else if !sign.is_empty() {
+        let w = text_width_px(sign, FS_BODY_L, WEIGHT_SEMIBOLD);
+        text(fb, cx - w / 2, cy - 17, sign, FS_BODY_L, color, WEIGHT_SEMIBOLD);
+    }
+    let tx = x + d + dp(10.0);
+    draw_text_shadow_weight(fb, tx, y, "Auto Sync Status", FS_LABEL_S, C_NEUTRAL_400, WEIGHT_MEDIUM, 1);
+    draw_text_shadow_weight(fb, tx, y + 28, state.label(), FS_BODY_S, color, WEIGHT_SEMIBOLD, 1);
 }
 
 /// Convenience subtitle cue lookup helper for external sidecar cues (used by main).

@@ -297,6 +297,9 @@ pub struct Panel {
     preferred: String,
     /// Add-ons that still have to say which subtitles they have.
     pub looking: bool,
+    /// Auto sync of the chosen subtitles, and a clock that turns its sign.
+    pub sync: Option<crate::autosync::State>,
+    pub clock: u32,
 }
 
 fn languages(subs: &[Track], preferred: &str) -> Vec<Language> {
@@ -340,6 +343,8 @@ impl Panel {
             fonts: Vec::new(),
             preferred: String::from(preferred),
             looking: false,
+            sync: None,
+            clock: 0,
         }
     }
 

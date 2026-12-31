@@ -152,3 +152,19 @@ print("PASS a big file while the film needs its line")
 rows, err = run("gone.mkv", "filled", web=True, AHEAD=1); assert len(ASKED) == 2 and "stopped after two" in err, (ASKED, err)
 print("PASS kept pictures, a busy line and a server that refuses")
 print("ALL PREVIEW TESTS PASSED")
+
+# The times of subtitles inside a film, for auto sync: from the index, with the pictures on or off.
+with open(f"{D}/s.srt", "w") as f:
+    for i in range(30): f.write("%d\n00:00:%02d,250 --> 00:00:%02d,900\nLine %d\n\n" % (i + 1, i * 2, i * 2, i))
+film("plain.mkv", "320x180", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac")
+for name, codec in (("subs.mkv", "srt"), ("subs.mp4", "mov_text")):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", f"{D}/plain.mkv", "-i", f"{D}/s.srt", "-map", "0", "-map", "1", "-c", "copy", "-c:s", codec, f"{D}/{name}"], check=True)
+for name in ("subs.mkv", "subs.mp4"):
+    for how in ({}, {"OFF": 1}):
+        run(name, "subs=2", "subs=7", web=True, **how)
+        got = [list(map(int, re.findall(r"-?\d+", l))) for l in run.out.splitlines() if l.startswith("subs n=")]
+        assert {250, 2250, 4250} <= set(got[0][1:]) or {250, 2250} <= set(got[0][1:]), (name, how, run.out)
+        assert got[0][0] >= 30 and got[1] == [0] and MOST[0] == 1, (name, how, run.out, MOST)
+        assert sum(ASKED) < 12 << 20, sum(ASKED)
+run("plain.mkv", "subs=2", web=True); assert "subs n=0" in run.out, run.out
+print("PASS times of subtitles inside a film")

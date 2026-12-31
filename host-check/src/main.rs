@@ -63,6 +63,9 @@ mod net;
 mod streams;
 #[path = "../../src/subtitles.rs"]
 mod subtitles;
+#[path = "../../src/autosync.rs"]
+mod autosync;
+mod autosync_test;
 #[path = "../../src/theme.rs"]
 mod theme;
 #[path = "../../src/usenet_cfg.rs"]
@@ -1256,7 +1259,7 @@ fn test_live_sources() {
     let id = st.current_detail_meta().unwrap().id.clone();
     let mut nine = mk("", "Two", 50);
     nine.name = "A".into();
-    let keep = TrackKeep { audio: Some(Pick { lang: "eng".into(), title: "Main \"7.1\"".into(), index: 2 }), sub: Some(None), sub_ms: -300 };
+    let keep = TrackKeep { audio: Some(Pick { lang: "eng".into(), title: "Main \"7.1\"".into(), index: 2 }), sub: Some(None), sub_ms: -300, sub_auto: true };
     assert!(st.choices.set(Choice { keep: keep.clone(), ..Choice::new(&id, &nine) }));
     st.begin_sources(["USENET", "A"].iter().map(|s| s.to_string()).collect());
     st.source_result(0, Some(vec![mk("http://u/1", "One", 100), mk("http://u/9", "Nine", 900)]));
@@ -1272,7 +1275,7 @@ fn test_live_sources() {
     let c = Choice::new("x", &e1);
     assert!(c.is(&e1) && !c.is(&e2) && c.like(&e2) && !c.like(&nine));
     let mut both = st.choices.list.clone();
-    both.push(Choice { keep: TrackKeep { audio: None, sub: Some(Some(Pick::default())), sub_ms: 1200 }, ..c });
+    both.push(Choice { keep: TrackKeep { audio: None, sub: Some(Some(Pick::default())), sub_ms: 1200, sub_auto: false }, ..c });
     assert_eq!(choices::parse(choices::to_json(&both).as_bytes()), both);
     assert!(!choices::to_json(&both).contains("http") && !st.choices.set(both[0].clone()));
     println!("PASS live sources");
@@ -2784,6 +2787,11 @@ fn render_previews() {
     p.plus = true;
     shot("/work/previews/player_subtitles2.png", &p, "");
     p.sub_sel = 12;
+    for (i, s) in [autosync::State::Working, autosync::State::Synced, autosync::State::NotNeeded, autosync::State::NoFit, autosync::State::NoReference, autosync::State::Failed].iter().enumerate() {
+        p.sync = Some(*s);
+        p.clock = 700;
+        shot(&format!("/work/previews/auto_sync_{}.png", i), &p, "This is how the subtitles look.");
+    }
     for (i, (font, look)) in [
         ("", panel::Look { outline: 3, shadow: 0, weight: 2, color: 1, ..panel::Look::NORMAL }),
         ("serif", panel::Look { weight: 2, background: 70, box_color: 4, round: 24, ..panel::Look::NORMAL }),
@@ -2876,6 +2884,18 @@ fn subtitle_looks() {
             }
         }
     }
+    // Auto sync is on unless turned off, and the tolerance only shows with it.
+    let mut st = AppState::new();
+    let rows = st.settings_rows().len();
+    assert!(st.auto_sync && autosync::TOLERANCES[st.sync_tolerance] == 300);
+    st.activate_setting(app::SettingId::SyncTolerance);
+    st.activate_setting(app::SettingId::AutoSync);
+    let mut other = AppState::new();
+    other.apply_settings_json(st.settings_to_json().as_bytes());
+    assert!(!other.auto_sync && other.sync_tolerance == 4 && other.settings_rows().len() <= rows);
+    other.apply_settings_json(br#"{"sync_tolerance":77}"#);
+    assert!(other.auto_sync && other.sync_tolerance == 3);
+    autosync_test::all();
     println!("PASS subtitle looks");
 }
 
@@ -3142,7 +3162,7 @@ fn test_settings_tabs() {
     // Every row of 0.15.0 before the new tabs, each exactly once.
     let mut before = vec![
         "Nuvio account", "Sync now", "Switch profile", "Sync changes to your account", "Synced add-ons",
-        "App Theme", "AMOLED black", "Menu size", "Player size", "Subtitle size", "Subtitle font", "Subtitle text color", "Subtitle background", "Subtitle drop shadow", "Subtitle thickness", "Subtitle text opacity", "Subtitle position", "Subtitle outline", "Subtitle shadow size", "Subtitle brightness in HDR", "Reset subtitle style", "Sharper menus", "Menu sounds", "4K menus (experimental)",
+        "App Theme", "AMOLED black", "Menu size", "Player size", "Subtitle size", "Subtitle font", "Subtitle text color", "Subtitle background", "Subtitle drop shadow", "Auto sync subtitles", "Auto sync tolerance", "Subtitle thickness", "Subtitle text opacity", "Subtitle position", "Subtitle outline", "Subtitle shadow size", "Subtitle brightness in HDR", "Reset subtitle style", "Sharper menus", "Menu sounds", "4K menus (experimental)",
         "Home layout", "Poster card size",
         "Default stream sort", "Prefer Dolby Vision", "Picture output", "Restart Nuvio", "TV brightness", "Sources to show", "Add-on's own source text", "Autoplay next episode", "Skip Intro", "Try the next source", "Start the last source", "Scrubbing previews", "Playback stats", "Preferred audio language", "Sound output", "Receiver delay", "Preferred subtitle language",
         "Parallel connections", "Playback buffer", "Buffer before playing", "Reset to default", "Streaming service", "Usenet connections",

@@ -27,6 +27,8 @@ pub struct TrackKeep {
     pub audio: Option<Pick>,
     pub sub: Option<Option<Pick>>,
     pub sub_ms: i32,
+    /// The delay was set after auto sync, so it counts on top of it.
+    pub sub_auto: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -115,6 +117,9 @@ pub fn to_json(list: &[Choice]) -> String {
                 Some(None) => v.push(("sub_off", json::boolean(true))),
                 None => {}
             }
+            if c.keep.sub_auto {
+                v.push(("sub_auto", json::boolean(true)));
+            }
             json::object(&v)
         })
         .collect();
@@ -147,6 +152,7 @@ pub fn parse(body: &[u8]) -> Vec<Choice> {
                     None => None,
                 },
                 sub_ms: c.get("delay").and_then(Value::as_u64).map_or(0, |d| d.min(2 * DELAY_ZERO as u64) as i32 - DELAY_ZERO),
+                sub_auto: c.get("sub_auto").and_then(Value::as_bool) == Some(true),
             },
         })
         .filter(|c| !c.id.is_empty())

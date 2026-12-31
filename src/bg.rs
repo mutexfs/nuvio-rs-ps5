@@ -41,6 +41,8 @@ pub enum Slot {
     Skips,
     Subs,
     SubFile,
+    /// Auto sync of that file.
+    SubSync,
     /// Photos of the cast.
     Cast,
     /// The page of one of them: 0 who it is, 1 the films, 2 the text, 3 the series.
@@ -76,6 +78,7 @@ pub enum Got {
     Skips(Vec<Skip>),
     Subs(Vec<OutsideSub>),
     Cues(Option<Vec<SubtitleCue>>),
+    Sync(crate::autosync::Outcome),
     Cast(Vec<Person>),
     Person(Option<Box<crate::people::Facts>>),
     Shows(Vec<crate::people::Show>),

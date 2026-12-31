@@ -11,6 +11,7 @@ extern crate alloc;
 mod account;
 mod addons;
 mod app;
+mod autosync;
 mod bg;
 mod catalog;
 mod choices;
@@ -96,6 +97,8 @@ extern "C" {
     fn nuvio_gfx_menu_sharp(on: c_int);
     fn nuvio_preview_want(ms: i64);
     fn nuvio_preview_stop();
+    fn nuvio_subtimes_ask();
+    fn nuvio_subtimes(stream: c_int, ms: *mut i64, cap: c_int) -> c_int;
     fn nuvio_preview_take(ms: i64, have: c_int, px: *mut u32, w: *mut c_int, h: *mut c_int, exact: *mut c_int) -> c_int;
     fn nuvio_preview_ahead(on: c_int);
     fn nuvio_preview_row(ms: i64, step: i64);
@@ -1980,6 +1983,8 @@ fn panel_tracks(tracks: &[player_tracks::NuvioTrackInfo], kind: i32) -> Vec<pane
 
 /// Settings the player applies when a video opens.
 struct PlayPrefs {
+    /// Auto sync: corrections up to this many ms are not made. None is off.
+    auto_sync: Option<i64>,
     sub_font: String,
     fonts: Vec<String>,
     look: Look,
@@ -2483,7 +2488,7 @@ unsafe fn run_playback_loop(
     // Asked in the background while the video starts.
     PLAY_GEN = PLAY_GEN.wrapping_add(1);
     let gen = PLAY_GEN;
-    for s in [Slot::Skips, Slot::Subs, Slot::SubFile] {
+    for s in [Slot::Skips, Slot::Subs, Slot::SubFile, Slot::SubSync] {
         bg::cancel(s);
         while bg::take_slot(s).is_some() {}
     }
@@ -2511,6 +2516,12 @@ unsafe fn run_playback_loop(
     // Nothing fitting inside the video: take one from outside when it comes.
     let mut want_outside = outside_pick.is_some() || (keep.sub.is_none() && sub_pick.is_none() && prefs.sub_lang > 0);
     let mut cues: Vec<subtitles::SubtitleCue> = Vec::new();
+    // Auto sync: since when it waits for the times inside the video, 0 when it does not.
+    let mut sync_since = 0i64;
+    // Subtitles nobody picked by hand: when they do not fit, some others are tried. Then back to the first.
+    let mut sync_more = if outside_pick.is_none() { 5 } else { 0 };
+    let mut sync_first: Option<i32> = None;
+    let mut sync_last = false;
     let mut choose: Option<i32> = None;
     // Shown in place of a subtitle until this moment.
     let mut note: (&'static str, i64) = ("", 0);
@@ -2701,6 +2712,15 @@ unsafe fn run_playback_loop(
                 Got::Cues(Some(c)) => {
                     log_bytes(fd, format!("[nuvio-rs] outside subtitles loaded: {} lines", c.len()).as_bytes());
                     cues = c;
+                    if sync_last {
+                        sync_last = false;
+                        tracks_panel.sync = Some(autosync::State::NoFit);
+                    } else if prefs.auto_sync.is_some() {
+                        tracks_panel.sync = Some(autosync::State::Working);
+                        sync_since = now;
+                        nuvio_subtimes_ask();
+                    }
+                    dirty = true;
                 }
                 _ => {
                     log_bytes(fd, b"[nuvio-rs] outside subtitles could not be loaded");
@@ -2708,7 +2728,85 @@ unsafe fn run_playback_loop(
                 }
             }
         }
+        if sync_since > 0 {
+            let there = nuvio_subtimes(-1, core::ptr::null_mut(), 0);
+            if there == -2 {
+                sync_since = 0;
+                tracks_panel.sync = Some(autosync::State::NoReference);
+                log_bytes(fd, b"[nuvio-rs] auto sync: this file has no index to compare with");
+                dirty = true;
+            } else if there >= 0 {
+                sync_since = 0;
+                let lang = outside.get((sub_sel - extras::OUTSIDE).max(0) as usize).map_or_else(String::new, |o| app::language_name(&o.lang));
+                let inside: Vec<autosync::Track> = tracks
+                    .iter()
+                    .filter(|t| t.kind == player_tracks::TRACK_KIND_SUBTITLE)
+                    .map(|t| {
+                        let n = nuvio_subtimes(t.stream_index, core::ptr::null_mut(), 0).max(0);
+                        let mut times = alloc::vec![0i64; n as usize];
+                        let _ = nuvio_subtimes(t.stream_index, times.as_mut_ptr(), n);
+                        autosync::Track { same_language: app::language_name(&t.language()) == lang, times }
+                    })
+                    .collect();
+                let lines = cues.clone();
+                bg::submit(Slot::SubSync, gen, sub_sel as usize, true, Box::new(move || Got::Sync(autosync::run(&lines, inside))));
+            } else if now - sync_since > 60_000 {
+                sync_since = 0;
+                tracks_panel.sync = Some(autosync::State::Failed);
+                log_bytes(fd, b"[nuvio-rs] auto sync: the index did not come");
+                dirty = true;
+            }
+        }
+        if let Some(d) = bg::take_slot(Slot::SubSync).filter(|d| d.gen == gen && d.idx as i32 == sub_sel && tracks_panel.sync == Some(autosync::State::Working)) {
+            use autosync::{Outcome, State};
+            let state = match d.got {
+                Got::Sync(Outcome::Fit(fit)) => {
+                    let most = fit.most(&cues);
+                    log_bytes(fd, format!("[nuvio-rs] auto sync: {} of {} lines fit, speed {}/100000, {} parts, first {} ms, most {} ms", fit.hits, fit.of, (fit.scale * 100_000.0) as i64, fit.pieces.len(), fit.pieces.first().map_or(0, |p| p.offset), most).as_bytes());
+                    // A delay from before auto sync was there for the same reason.
+                    if !keep.sub_auto {
+                        keep.sub_auto = true;
+                        keep.sub_ms = 0;
+                        tracks_panel.sub_ms = 0;
+                        nuvio_player_set_subtitle_delay(0);
+                        save_at = now + 2000;
+                    }
+                    if most <= prefs.auto_sync.unwrap_or(0) {
+                        State::NotNeeded
+                    } else {
+                        fit.apply(&mut cues);
+                        State::Synced
+                    }
+                }
+                Got::Sync(Outcome::NoReference) => State::NoReference,
+                Got::Sync(Outcome::NoFit) => State::NoFit,
+                _ => State::Failed,
+            };
+            if !matches!(state, State::Synced | State::NotNeeded) {
+                log_bytes(fd, format!("[nuvio-rs] auto sync: {}", state.label()).as_bytes());
+            }
+            tracks_panel.sync = Some(state);
+            dirty = true;
+            if state == State::NoFit && sync_more > 0 {
+                let first = *sync_first.get_or_insert(sub_sel);
+                sync_more -= 1;
+                let after = (sub_sel - extras::OUTSIDE + 1).max(0) as usize;
+                let next = outside.iter().enumerate().skip(after).find(|(_, o)| !o.forced && app::language_matches(prefs.sub_lang, &o.lang)).map(|(i, _)| i);
+                match next.filter(|_| sync_more > 0) {
+                    Some(i) => choose = Some(extras::OUTSIDE + i as i32),
+                    None if first != sub_sel => {
+                        choose = Some(first);
+                        sync_last = true;
+                        sync_more = 0;
+                    }
+                    None => sync_more = 0,
+                }
+            }
+        }
         if let Some(t) = choose.take() {
+            sync_since = 0;
+            tracks_panel.sync = None;
+            bg::cancel(Slot::SubSync);
             if let Some(o) = outside.get((t - extras::OUTSIDE) as usize).cloned() {
                 let _ = player_tracks::select_subtitle(-1);
                 sub_sel = t;
@@ -2892,15 +2990,22 @@ unsafe fn run_playback_loop(
                     }
                     Act::Subtitle(t) if t >= extras::OUTSIDE => {
                         want_outside = false;
+                        sync_more = 0;
+                        sync_last = false;
                         choose = Some(t);
                         keep.sub = Some(pick_of(t, &outside));
+                        keep.sub_auto = false;
                         save_at = now + 2000;
                     }
                     Act::Subtitle(t) => {
                         want_outside = false;
                         if player_tracks::select_subtitle(t) == 0 {
                             sub_sel = t;
+                            sync_since = 0;
+                            sync_more = 0;
+                            tracks_panel.sync = None;
                             keep.sub = Some(pick_of(t, &outside));
+                            keep.sub_auto = false;
                             save_at = now + 2000;
                         }
                         tracks_panel.sub_sel = sub_sel;
@@ -3109,6 +3214,11 @@ unsafe fn run_playback_loop(
             dirty = true;
         }
         let spinner = if waiting && now - wait_since > 250 { Some(now as u32) } else { None };
+        if track_menu && tracks_panel.sync == Some(autosync::State::Working) && now - spin_at > 80 {
+            spin_at = now;
+            tracks_panel.clock = now as u32;
+            dirty = true;
+        }
         if spinner.is_some() && now - spin_at > 40 || paused && now - spin_at > STILL_MS {
             spin_at = now;
             dirty = true;
@@ -3484,7 +3594,7 @@ fn run_interactive_ui(
                                 palette: theme::Palette::for_theme(state.theme, state.oled_true_black),
                                 buffer_mb: state.buffer_mb(),
                                 previews: 1,
-                                stats_line: state.stats_line,
+                                stats_line: state.stats_line, auto_sync: if state.auto_sync { Some(autosync::TOLERANCES[state.sync_tolerance % autosync::TOLERANCES.len()]) } else { None },
                                 source: info::Source::default(),
                                 start_buffer_sec: 0,
                                 audio_lang: 0,
@@ -3745,6 +3855,7 @@ fn run_interactive_ui(
                                 // The delay belongs to one release, the languages to the title.
                                 let kept = same.map_or_else(TrackKeep::default, |(old, c)| TrackKeep {
                                     sub_ms: if (&old.source, &old.release, old.size_mb) == (&c.source, &c.release, c.size_mb) { old.keep.sub_ms } else { 0 },
+                                    sub_auto: old.keep.sub_auto && (&old.source, &old.release, old.size_mb) == (&c.source, &c.release, c.size_mb),
                                     ..old.keep
                                 });
                                 state.now = unix_now();
@@ -3769,7 +3880,7 @@ fn run_interactive_ui(
                                     runtime_sec: if is_trailer { trailer::seconds() } else if file_from.is_some() { 0 } else { state.current_detail_meta().map_or(0, |m| runtime_secs(&m.runtime)) },
                                     keep: kept,
                                     previews: if is_trailer { state.previews.min(1) } else { state.previews },
-                                    stats_line: state.stats_line,
+                                    stats_line: state.stats_line, auto_sync: if state.auto_sync { Some(autosync::TOLERANCES[state.sync_tolerance % autosync::TOLERANCES.len()]) } else { None },
                                     source: info::Source {
                                         addon: if is_trailer { String::from("Trailer") } else if file_from.is_some() { String::from("USB drive") } else { source.clone() },
                                         file: release.clone(),
