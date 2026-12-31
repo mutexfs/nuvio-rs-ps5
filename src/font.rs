@@ -35,6 +35,7 @@ extern "C" {
     ) -> c_int;
     fn nuvio_font_width_px(utf8: *const u8, px: f32, weight: c_int) -> c_int;
     fn nuvio_font_line_height_px(px: f32) -> c_int;
+    fn nuvio_font_has(cp: c_int, weight: c_int) -> c_int;
 }
 
 pub const WEIGHT_REGULAR: i32 = 400;
@@ -56,6 +57,11 @@ fn with_cstr<R>(text: &str, f: impl FnOnce(*const u8) -> R) -> R {
         v.push(0);
         f(v.as_ptr())
     }
+}
+
+/// False when it would only be a box.
+pub fn has(c: char) -> bool {
+    unsafe { nuvio_font_has(c as c_int, WEIGHT_REGULAR) != 0 }
 }
 
 /// Width in pixels of the widest line at `px`.

@@ -16,6 +16,7 @@ mod catalog;
 mod choices;
 mod debrid;
 mod feed;
+mod emoji;
 mod files;
 mod font;
 mod fs;

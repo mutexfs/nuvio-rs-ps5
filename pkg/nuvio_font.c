@@ -192,9 +192,21 @@ static stbtt_fontinfo *nuvio_font_for(int cp, int weight, int *glyph) {
     return font;
 }
 
+/* 1 when a letter can be drawn. */
+int nuvio_font_has(int cp, int weight);
+
 static int nuvio_is_rtl(int cp) {
     if ((cp >= 0x660 && cp <= 0x669) || (cp >= 0x6F0 && cp <= 0x6F9) || (cp >= 0x66A && cp <= 0x66C)) return 0;
     return (cp >= 0x590 && cp <= 0x8FF) || (cp >= 0xFB1D && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFC);
+}
+
+int nuvio_font_has(int cp, int weight) {
+    int glyph = 0;
+    nuvio_font_init();
+    if (!g_font_ready) return 0;
+    if (nuvio_is_rtl(cp)) return 1; /* gets its shape later */
+    nuvio_font_for(cp, weight, &glyph);
+    return glyph != 0;
 }
 
 /* Vowel signs: they need placing above the letter before, which stb_truetype cannot do. Left out, as in most subtitles. */

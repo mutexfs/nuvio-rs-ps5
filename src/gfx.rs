@@ -12,6 +12,7 @@ use crate::font::{
     draw_text_shadow_weight, draw_text_weight, line_height_px, text_width_px, WEIGHT_BOLD,
     WEIGHT_MEDIUM, WEIGHT_REGULAR, WEIGHT_SEMIBOLD,
 };
+use crate::emoji::{self, Bit};
 use crate::gpu_ui;
 use crate::image::{cover, crop_of, Crop, ImageStore, Texture};
 use crate::models::{MediaType, MetaItem};
@@ -2606,6 +2607,64 @@ fn stream_badge_list(stream: &StreamEntry) -> Vec<String> {
     out
 }
 
+/// A picture between letters is a little bigger than they are.
+fn bit_width(b: &Bit, px: f32, weight: i32) -> usize {
+    match b {
+        Bit::Text(t) => text_width_px(t, px, weight),
+        Bit::Pic(_) => (px * 1.3) as usize,
+    }
+}
+
+fn draw_bits(fb: &mut [u32], images: &mut ImageStore, x: usize, y: usize, line: &[Bit], px: f32, line_h: usize, color: u32, weight: i32) {
+    let size = (px * 1.15) as usize;
+    let mut at = x;
+    for b in line {
+        match b {
+            Bit::Text(t) => text(fb, at, y, t, px, color, weight),
+            Bit::Pic(n) => {
+                let key = emoji::image_key(*n);
+                if !images.is_cached(&key) {
+                    if let Some(png) = emoji::picture(*n) {
+                        let _ = images.seed_from_bytes(&key, png);
+                    }
+                }
+                if let Some(tex) = images.get(&key) {
+                    blit_contain(fb, tex, at + (px * 0.05) as usize, y + line_h.saturating_sub(size) / 2, size, size, true, true);
+                }
+            }
+        }
+        at += bit_width(b, px, weight);
+    }
+}
+
+/// A source in the add-on's own words (StreamCard in StreamScreen.kt).
+struct OwnText {
+    name: Vec<Vec<Bit>>,
+    below: Vec<Vec<Bit>>,
+}
+
+const STREAM_CARD_H: usize = 204; // 102dp
+
+fn own_text(stream: &StreamEntry, card_w: usize) -> Option<OwnText> {
+    let (name, below) = stream.about.split_once('\u{1}')?;
+    let room = card_w.saturating_sub(dp(16.0) * 2 + dp(120.0));
+    let lines = |t: &str, px: f32, weight: i32, each: usize, max: usize| {
+        let mut out: Vec<Vec<Bit>> = Vec::new();
+        for l in t.lines() {
+            // Room for the dots of a line that is cut.
+            out.extend(emoji::wrap(l, room.saturating_sub(dp(10.0)), each, &|b| bit_width(b, px, weight)));
+        }
+        out.truncate(max);
+        out
+    };
+    let own = OwnText { name: lines(name, FS_TITLE_M, WEIGHT_MEDIUM, 2, 3), below: lines(below, FS_BODY_S, WEIGHT_REGULAR, 2, 9) };
+    (!own.name.is_empty() || !own.below.is_empty()).then_some(own)
+}
+
+fn stream_card_h(own: Option<&OwnText>) -> usize {
+    own.map_or(0, |o| dp(16.0) * 2 + o.name.len() * LH_TITLE_M + dp(4.0) + o.below.len() * LH_BODY_S + dp(8.0) + dp(20.0)).max(STREAM_CARD_H)
+}
+
 fn draw_stream_card(
     fb: &mut [u32],
     images: &mut ImageStore,
@@ -2615,6 +2674,7 @@ fn draw_stream_card(
     w: usize,
     h: usize,
     stream: &StreamEntry,
+    own: Option<&OwnText>,
     focused: bool,
     p: &Palette,
 ) {
@@ -2655,20 +2715,36 @@ fn draw_stream_card(
 
     // Left column: stream name (titleMedium), description (bodySmall), bottom badges (20dp chips).
     let content_w = w.saturating_sub(pad * 2 + dp(120.0));
-    let name = truncate_fit(&crate::streams::one_line(&stream.title), FS_TITLE_M, WEIGHT_MEDIUM, content_w);
-    text(fb, bx, by, &name, FS_TITLE_M, p.text_primary, WEIGHT_MEDIUM);
-    let mut cy = by + LH_TITLE_M + dp(4.0);
-    let desc = if stream.name.is_empty() {
-        String::from("Selected source")
+    if let Some(own) = own {
+        let mut ty = by;
+        for l in &own.name {
+            draw_bits(fb, images, bx, ty, l, FS_TITLE_M, LH_TITLE_M, p.text_primary, WEIGHT_MEDIUM);
+            ty += LH_TITLE_M;
+        }
+        ty += dp(4.0);
+        for l in &own.below {
+            draw_bits(fb, images, bx, ty, l, FS_BODY_S, LH_BODY_S, p.text_secondary, WEIGHT_REGULAR);
+            ty += LH_BODY_S;
+        }
     } else {
-        format!("{}  \u{2022}  {}", stream.name, if stream.size_label.is_empty() { "Unknown size" } else { stream.size_label.as_str() })
-    };
-    let desc_fit = truncate_fit(&desc, FS_BODY_S, WEIGHT_REGULAR, content_w);
-    text(fb, bx, cy, &desc_fit, FS_BODY_S, p.text_secondary, WEIGHT_REGULAR);
-    cy += LH_BODY_S + dp(4.0);
+        let name = truncate_fit(&crate::streams::one_line(&stream.title), FS_TITLE_M, WEIGHT_MEDIUM, content_w);
+        text(fb, bx, by, &name, FS_TITLE_M, p.text_primary, WEIGHT_MEDIUM);
+        let cy = by + LH_TITLE_M + dp(4.0);
+        let desc = if stream.name.is_empty() {
+            String::from("Selected source")
+        } else {
+            format!("{}  \u{2022}  {}", stream.name, if stream.size_label.is_empty() { "Unknown size" } else { stream.size_label.as_str() })
+        };
+        let desc_fit = truncate_fit(&desc, FS_BODY_S, WEIGHT_REGULAR, content_w);
+        text(fb, bx, cy, &desc_fit, FS_BODY_S, p.text_secondary, WEIGHT_REGULAR);
+    }
 
     // Badge chips: height 20dp, radius 6dp, labelSmall, #0A0C0C bg.
     let mut badges = stream_badge_list(stream);
+    if own.is_some() {
+        // The rest is in the text already.
+        badges.retain(|b| *b == stream.size_label || b == "TORBOX");
+    }
     if stream.is_disc() {
         badges.insert(0, "FULL DISC, MAY NOT PLAY".into());
     }
@@ -2694,7 +2770,6 @@ fn draw_stream_card(
         text(fb, chx + dp(6.0), chip_y + (chip_h.saturating_sub(LH_LABEL_S)) / 2, b, FS_LABEL_S, ink, WEIGHT_MEDIUM);
         chx += cw + dp(4.0);
     }
-    let _ = cy;
 }
 
 /// SourceStatusFilterChip.kt. Loading names shimmer, failed ones turn red.
@@ -2957,31 +3032,39 @@ fn draw_streams(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
         return;
     }
 
-    let stream_card_h = dp(102.0); // 204
-    let stream_gap = dp(12.0); // 24
+    let gap = dp(12.0); // 24
     let avail = card_y + card_h - inner_pad - y;
-    let visible = ((avail + stream_gap) / (stream_card_h + stream_gap)).max(1);
     let focus_idx = state.stream_idx.min(filtered.len().saturating_sub(1));
-    let first = if focus_idx >= visible {
-        focus_idx + 1 - visible
-    } else {
-        0
+    // Cards have the height of their text. As many as fit, the one with the focus last.
+    let card = |fi: usize| {
+        let s = state.streams.get(*filtered.get(fi)?)?;
+        let own = if state.source_text { own_text(s, iw) } else { None };
+        Some((fi, s, stream_card_h(own.as_ref()).min(avail), own))
     };
-    for slot in 0..visible {
-        let fi = first + slot;
-        let real_idx = match filtered.get(fi) {
-            Some(&v) => v,
-            None => continue,
-        };
-        let stream = match state.streams.get(real_idx) {
-            Some(s) => s,
-            None => continue,
-        };
-        let sy = y + slot * (stream_card_h + stream_gap);
-        if sy + stream_card_h > card_y + card_h - inner_pad + 4 {
-            break;
+    let mut cards: Vec<_> = card(focus_idx).into_iter().collect();
+    let mut used = cards.first().map_or(0, |c| c.2);
+    let mut before = focus_idx;
+    while before > 0 {
+        match card(before - 1) {
+            Some(c) if used + gap + c.2 <= avail => {
+                used += gap + c.2;
+                cards.push(c);
+                before -= 1;
+            }
+            _ => break,
         }
-        draw_stream_card(fb, images, state, ix, sy, iw, stream_card_h, stream, focus_idx == fi, p);
+    }
+    cards.reverse();
+    let mut after = focus_idx + 1;
+    while let Some(c) = card(after).filter(|c| used + gap + c.2 <= avail) {
+        used += gap + c.2;
+        cards.push(c);
+        after += 1;
+    }
+    let mut sy = y;
+    for (fi, stream, h, own) in &cards {
+        draw_stream_card(fb, images, state, ix, sy, iw, *h, stream, own.as_ref(), focus_idx == *fi, p);
+        sy += h + gap;
     }
 }
 

@@ -14,6 +14,7 @@ Nuvio RS as a whole is GPL-3.0-or-later. These parts come from others.
 | [libwebp](https://chromium.googlesource.com/webm/libwebp), © Google | `pkg/third_party/libwebp` | BSD-3-Clause |
 | [stb_image, stb_truetype](https://github.com/nothings/stb) by Sean Barrett | `pkg/third_party` | MIT or public domain |
 | [Inter](https://github.com/rsms/inter), © The Inter Project Authors | `pkg/assets/inter_*` | SIL OFL 1.1, `pkg/assets/OFL.txt` |
+| [Noto Emoji](https://github.com/googlefonts/noto-emoji), © Google; its flags come from [region-flags](https://github.com/fonttools/region-flags) | `pkg/assets/emoji.pack`, made smaller by `tools/make_emoji.py` | Apache-2.0; the flags are in the public domain |
 | [Noto Sans Arabic](https://github.com/notofonts/arabic), © 2022 The Noto Project Authors | `pkg/assets/arabic_*`, only the letters used | SIL OFL 1.1, `pkg/assets/OFL-NotoSansArabic.txt` |
 | [Noto Sans Symbols](https://github.com/notofonts/symbols), © 2022 The Noto Project Authors | `pkg/assets/notes_ttf.h`, only the music signs | SIL OFL 1.1, `pkg/assets/OFL-NotoSansSymbols.txt` |
 | Mozilla's list of certificate authorities, from curl.se | `pkg/PPSA98787/assets/cacert.pem`, also built into the two helpers | MPL-2.0 |

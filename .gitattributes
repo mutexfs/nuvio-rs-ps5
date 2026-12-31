@@ -5,6 +5,7 @@
 *.jpg binary
 *.webp binary
 *.ttf binary
+*.pack binary
 *_ttf.h linguist-generated
 pkg/evo-ref/** linguist-vendored
 pkg/third_party/** linguist-vendored

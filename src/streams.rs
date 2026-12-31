@@ -44,6 +44,8 @@ pub struct TorrentRef {
 pub struct StreamEntry {
     pub name: String,
     pub title: String,
+    /// The add-on's own text: its name for the source, U+0001, and the lines below it.
+    pub about: String,
     pub url: String,
     pub badge: String,
     pub size_label: String,
@@ -371,6 +373,7 @@ pub fn parse_streams(body: &[u8]) -> Vec<StreamEntry> {
                                         out.push(StreamEntry {
                                             name,
                                             title,
+                                            about: String::new(),
                                             url,
                                             badge,
                                             size_label,

@@ -302,6 +302,7 @@ pub enum SettingId {
     Hdr,
     HdrPeak,
     SourceRange,
+    SourceText,
     MenuSize,
     PlayerSize,
     SubLang,
@@ -809,6 +810,8 @@ pub struct AppState {
     pub hdr_peak: usize,
     /// Index in `SOURCE_RANGES`.
     pub source_range: usize,
+    /// Sources in the add-on's own words.
+    pub source_text: bool,
     pub settings_sub_lang: usize,
     pub settings_audio_lang: usize,
     /// Index in `AUDIO_OUTPUTS`.
@@ -996,6 +999,7 @@ impl AppState {
             hdr_started: true,
             hdr_peak: 0,
             source_range: 0,
+            source_text: false,
             settings_sub_lang: 0,
             settings_audio_lang: 1,
             audio_output: 0,
@@ -3471,6 +3475,7 @@ impl AppState {
                     n => format!("{} nits", n),
                 }),
                 row(Id::SourceRange, Choice, "Sources to show", "The list still shows everything when nothing fits", String::from(SOURCE_RANGES[self.source_range % SOURCE_RANGES.len()])),
+                row(Id::SourceText, Toggle(self.source_text), "Add-on's own source text", "Shows sources the way the add-on writes them, with flags for sound and subtitles", none()),
                 row(Id::AutoplayNext, Toggle(self.settings_autoplay), "Autoplay next episode", "Start the next episode when one ends", none()),
                 row(Id::SkipIntro, Toggle(self.settings_skip), "Skip Intro", "A button to skip intros, recaps and credits. Asks introdb.app by title", none()),
                 row(Id::NextSource, Toggle(self.settings_next_source), "Try the next source", "Tries up to four more when a source does not start", none()),
@@ -3620,6 +3625,7 @@ impl AppState {
             SettingId::Hdr => self.settings_hdr = !self.settings_hdr,
             SettingId::Restart => return AppAction::Restart,
             SettingId::HdrPeak => self.hdr_peak = (self.hdr_peak + 1) % HDR_PEAKS.len(),
+            SettingId::SourceText => self.source_text = !self.source_text,
             SettingId::SourceRange => self.source_range = (self.source_range + 1) % SOURCE_RANGES.len(),
             SettingId::MenuSize => self.menu_size = (self.menu_size + 1) % MENU_SIZES.len(),
             SettingId::PlayerSize => self.player_size = (self.player_size + 1) % PLAYER_SIZES.len(),
@@ -3702,6 +3708,7 @@ impl AppState {
             ("hdr", json::boolean(self.settings_hdr)),
             ("hdr_nits", n(HDR_PEAKS[self.hdr_peak % HDR_PEAKS.len()])),
             ("source_range", n(self.source_range)),
+            ("source_text", json::boolean(self.source_text)),
             ("menu_size", n(self.menu_size)),
             ("player_size", n(self.player_size)),
             ("sub_lang", n(self.settings_sub_lang)),
@@ -3785,6 +3792,7 @@ impl AppState {
         self.hdr_peak = num("hdr_nits").and_then(|n| HDR_PEAKS.iter().position(|&p| p == n)).unwrap_or(0);
         // Up to 0.14.8 there was only a switch for HDR.
         self.source_range = num("source_range").filter(|&i| i < SOURCE_RANGES.len()).unwrap_or(flag("hdr_only", false) as usize);
+        self.source_text = flag("source_text", false);
         self.menu_size = num("menu_size").filter(|&i| i < MENU_SIZES.len()).unwrap_or(0);
         self.player_size = num("player_size").filter(|&i| i < PLAYER_SIZES.len()).unwrap_or(0);
         self.settings_sub_lang = num("sub_lang").filter(|&i| i <= LANGUAGES.len()).unwrap_or(0);

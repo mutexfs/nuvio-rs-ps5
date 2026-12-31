@@ -997,6 +997,16 @@ pub fn source_label(manifest: Option<&AddonManifest>, base: &str) -> String {
     out
 }
 
+/// Stream.kt: the name, and the description or else the title.
+fn own_text(item: &StreamItem) -> String {
+    let said = |t: &Option<String>| t.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(String::from);
+    let below = said(&item.description).or_else(|| said(&item.title)).unwrap_or_default();
+    match said(&item.name) {
+        None if below.is_empty() => below,
+        name => format!("{}\u{1}{}", name.unwrap_or_default(), below),
+    }
+}
+
 /// Torrent results carry an info hash instead of a link.
 fn torrent_item_to_entry(item: &StreamItem, default_name: &str) -> Option<StreamEntry> {
     let hash = item.info_hash.as_deref()?.trim().to_ascii_lowercase();
@@ -1024,6 +1034,7 @@ fn torrent_item_to_entry(item: &StreamItem, default_name: &str) -> Option<Stream
         url: format!("torrent:{}:{}", hash, item.file_idx.map_or(-1, |i| i as i64)),
         name,
         title,
+        about: own_text(item),
         badge,
         size_label,
         size_mb,
@@ -1065,6 +1076,7 @@ fn stream_item_to_entry(item: &StreamItem, default_name: &str) -> Option<StreamE
     Some(StreamEntry {
         name,
         title,
+        about: own_text(item),
         url: String::from(url),
         badge,
         size_label,

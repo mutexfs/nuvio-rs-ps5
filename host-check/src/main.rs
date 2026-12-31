@@ -20,6 +20,8 @@ mod debrid;
 mod qr;
 #[path = "../../src/font.rs"]
 mod font;
+#[path = "../../src/emoji.rs"]
+mod emoji;
 #[path = "../../src/files.rs"]
 mod files;
 #[path = "../../src/fs.rs"]
@@ -1106,7 +1108,7 @@ fn test_account_watch() {
 
 fn test_live_sources() {
     use app::{AppState, ChipStatus, NavKey};
-    let mk = |url: &str, title: &str, mb: u64| streams::StreamEntry { name: String::new(), title: title.into(), url: url.into(), badge: String::new(), size_label: String::new(), size_mb: mb, quality_score: 0, torrent: None, ready: 0 };
+    let mk = |url: &str, title: &str, mb: u64| streams::StreamEntry { name: String::new(), title: title.into(), about: String::new(), url: url.into(), badge: String::new(), size_label: String::new(), size_mb: mb, quality_score: 0, torrent: None, ready: 0 };
     let mut st = AppState::new();
     st.settings_prefer_dv = false;
     st.screen = app::Screen::Streams;
@@ -2200,6 +2202,25 @@ fn render_previews() {
     gfx::render_app(&mut fb, &state, &mut images);
     save_png("/work/previews/detail_streams.png", &fb);
     println!("rendered /work/previews/detail_streams.png");
+    {
+        // The add-on's own words, as AIOStreams, Torrentio and others write them.
+        let (keep, at) = (state.streams.clone(), state.stream_idx);
+        let texts = [
+            ("\u{2728} 1080p | \u{26A1} Cached | \u{1F4BE} 1.71 GB", "\u{1F3AC} The Big Bang Theory \u{1F342} S10 \u{1F39F}\u{FE0F} E18\n\u{1F3A5} BluRay \u{1F39E}\u{FE0F} AVC \u{23F1}\u{FE0F} 19m:55s\n\u{1F3A7} DTS | DD \u{1F50A} 5.1 \u{1F5E3}\u{FE0F} \u{1F1EC}\u{1F1E7} / \u{1F1F7}\u{1F1FA} \u{1F4DD} \u{1F1EC}\u{1F1E7} / \u{1F1F7}\u{1F1FA}\n\u{1F4E6} 1.71 GB / 43.4 GB \u{1F4CA} 11.5 Mbps\n\u{26A1} Pronto (TB) \u{1F50D} STorz"),
+            ("Torrentio\n4k DV | HDR", "Some.Very.Long.Film.Name.2024.2160p.UHD.BluRay.REMUX.DV.HDR.HEVC.TrueHD.7.1.Atmos-GROUP.With.Even.More.Words.mkv\n\u{1F464} 120 \u{1F4BE} 58.12 GB \u{2699}\u{FE0F} TorrentGalaxy\nMulti Audio / \u{1F1E7}\u{1F1F7} / \u{1F1EA}\u{1F1F8} / \u{1F1EE}\u{1F1F3}"),
+            ("\u{1D5D4}\u{1D5F0}\u{1D601}\u{1D5F6}\u{1D5FC}\u{1D5FB} 7\u{FE0F}\u{20E3}", "One line only \u{25B8} \u{1F468}\u{200D}\u{1F4BB} \u{44F}\u{437}\u{44B}\u{43A}"),
+        ];
+        for (s, (name, below)) in state.streams.iter_mut().zip(texts.iter().cycle()) {
+            s.about = format!("{}\u{1}{}", name, below);
+        }
+        state.source_text = true;
+        for (i, name) in ["first", "third"].iter().enumerate() {
+            state.stream_idx = i * 2;
+            gfx::render_app(&mut fb, &state, &mut images);
+            save_png(&format!("/work/previews/sources_own_text_{}.png", name), &fb);
+        }
+        (state.streams, state.stream_idx, state.source_text) = (keep, at, false);
+    }
     let title = core::mem::replace(&mut state.streams[0].title, String::from("The.Lord.of.the.Rings.The.Fellowship.of.the.Ring.2001.EXTENDED.2160p.UHD.BluRay.REMUX.DV.HDR10.HEVC.TrueHD.7.1.Atmos-GROUPNAME.mkv"));
     gfx::render_app(&mut fb, &state, &mut images);
     save_png("/work/previews/detail_streams_long.png", &fb);
@@ -2544,6 +2565,31 @@ fn track_panel() {
     println!("PASS audio & subtitles screen");
 }
 
+fn own_words() {
+    use emoji::{bits, Bit::*};
+    let t = |s: &str| Text(s.to_string());
+    let flag = |a: char, b: char| Pic((0x1F1E6 + a as u64 - 65) | (0x1F1E6 + b as u64 - 65) << 21);
+    assert_eq!(bits("5.1 \u{1F1EC}\u{1F1E7} / \u{1F1F7}\u{1F1FA}"), [t("5.1 "), flag('G', 'B'), t(" / "), flag('R', 'U')]);
+    assert_eq!(bits("\u{1F1FD}\u{1F1FD}!"), [t("XX!")]);
+    assert_eq!(bits("\u{23F1}\u{FE0F}3"), [Pic(0x23F1), t("3")]);
+    assert_eq!(bits("\u{1F468}\u{1F3FD}\u{200D}\u{1F4BB}x"), [Pic(0x1F468), t("x")]);
+    assert_eq!(bits("7\u{FE0F}\u{20E3} 7"), [Pic(0x37 | 0x20E3 << 21), t(" 7")]);
+    assert_eq!(bits("\u{1D5D4}\u{1D7EC}\u{FF21}\u{2192}\u{200B}\u{4E00}\u{645}"), [t("A0A\u{2192}\u{645}")]);
+    assert!(bits("").is_empty() && bits("\u{1F1EC}").is_empty() && bits("\u{FE0F}\u{200D}").is_empty());
+    for k in [0x26A1, 0x2728, 0x1F4BE, 0x1F50D, 0x1F3AC] {
+        assert!(emoji::picture(k).unwrap().starts_with(b"\x89PNG"), "{:x}", k);
+    }
+    assert!(emoji::picture(0).is_none() && emoji::picture(u64::MAX).is_none());
+    let one = |b: &emoji::Bit| if let Text(t) = b { t.chars().count() } else { 1 };
+    let cut = emoji::wrap("one two three four five six", 9, 2, &one);
+    assert_eq!(cut, [vec![t("one two ")], vec![t("three \u{2026}")]]);
+    assert_eq!(emoji::wrap("A.Name.Without.Spaces", 10, 9, &one).len(), 3);
+    let item = addons::StreamItem { name: Some("X".into()), title: Some("old".into()), description: Some("new\nline".into()), url: Some("https://a.b/c.mkv".into()), ..Default::default() };
+    let e = addons::aggregate_streams(&[addons::StreamGroup { source: "S", origin: "o", streams: &[item] }]);
+    assert_eq!(e[0].entry.about, "X\u{1}new\nline");
+    println!("PASS the add-on's own words");
+}
+
 fn track_names() {
     assert_eq!(app::language_name("eng"), "English");
     assert_eq!(app::language_name("pt-BR"), "Portuguese");
@@ -2592,6 +2638,7 @@ fn main() {
     exit_test();
     new_features::run();
     run_tests();
+    own_words();
     track_names();
     track_panel();
     render_previews();
