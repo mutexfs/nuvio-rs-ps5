@@ -4317,7 +4317,7 @@ fn draw_update_info(fb: &mut [u32], state: &AppState, p: &Palette) {
         UpdateStage::Ready => {
             line(fb, "The update is ready.");
             line(fb, "Nuvio closes, installs it and opens again by itself.");
-            line(fb, "Your login and settings stay.");
+            line(fb, "With Later it is installed when you close Nuvio.");
         }
         UpdateStage::Idle | UpdateStage::Working(_) => {
             let done = if let UpdateStage::Working(n) = state.update_stage { n.min(100) as usize } else { 0 };
@@ -4328,8 +4328,6 @@ fn draw_update_info(fb: &mut [u32], state: &AppState, p: &Palette) {
             if done > 0 {
                 fill_rounded(fb, bx, ty, (bw * done / 100).max(bh), bh, bh / 2, p.secondary);
             }
-            ty += bh + dp(14.0);
-            text_center(fb, cx, ty, "You can close this and go on. The download continues.", FS_BODY_S, p.text_tertiary, WEIGHT_REGULAR);
         }
     }
 }

@@ -1557,6 +1557,21 @@ fn test_live_sources() {
         keys.iter().for_each(|&k| { st.handle_key(k); });
         assert!(st.update_bar().is_none() && st.newer_version().is_some() && st.update_focus == 0 && !st.sidebar_focused);
     }
+    // Settings, About still leads to it, and does not load twice.
+    {
+        let stage = core::mem::replace(&mut st.update_stage, app::UpdateStage::Idle);
+        st.screen = Screen::Settings;
+        assert!(st.activate_setting(app::SettingId::Update) == app::AppAction::UpdateStart);
+        assert!(st.screen == Screen::Home && st.update_info && st.update_bar().is_some());
+        st.update_stage = app::UpdateStage::Ready;
+        assert!(st.activate_setting(app::SettingId::Update) == app::AppAction::None && st.update_info);
+        assert!(st.handle_key(NavKey::Select) == app::AppAction::Restart);
+        st.handle_key(NavKey::Back);
+        assert!(!st.update_info);
+        st.handle_key(NavKey::Back);
+        assert!(st.update_bar().is_none());
+        st.update_stage = stage;
+    }
     for ms in 0..40 {
         st.update_tick(2000 + ms * 10);
     }

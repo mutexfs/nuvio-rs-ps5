@@ -36,6 +36,7 @@
 - "Restart and update" installs a new version and opens Nuvio RS again. The same after changing the picture output.
   This works from the update after this one on. A message says that it is restarting, and another one asks you to open it
   yourself if the console did not let it open.
+- An update can also be installed from Settings, About, "Version". Before, closing the banner on Home left no way to it.
 - Discover, Search and Library load the next titles and posters before you get to them.
 - Sources in the add-on's own words, with its symbols and flags, so that you see the languages of the sound and the
   subtitles before you open one. The selected source opens to show all of its text. Settings, Layout, "Add-on's own

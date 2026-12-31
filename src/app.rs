@@ -294,6 +294,7 @@ pub enum SettingId {
     NextSource,
     StartLast,
     Previews,
+    Update,
     StatsLine,
     Share,
     PreferDv,
@@ -2390,10 +2391,7 @@ impl AppState {
             (_, NavKey::Right) => self.update_focus = 2,
             (_, NavKey::Down) => self.update_focus = 0,
             (1, NavKey::Select) => {
-                self.update_info = true;
-                if matches!(self.update_stage, UpdateStage::Idle | UpdateStage::Failed(_)) {
-                    self.update_begin();
-                }
+                self.update_open_info();
             }
             (_, NavKey::Select | NavKey::Back) => self.update_dismiss(),
             (_, NavKey::Up) => {}
@@ -2403,6 +2401,15 @@ impl AppState {
             }
         }
         true
+    }
+
+    /// The window of the update. Starts the download, or goes on where it was.
+    fn update_open_info(&mut self) {
+        self.update_focus = 1;
+        self.update_info = true;
+        if matches!(self.update_stage, UpdateStage::Idle | UpdateStage::Failed(_)) {
+            self.update_begin();
+        }
     }
 
     fn update_begin(&mut self) {
@@ -3647,7 +3654,10 @@ impl AppState {
                     row(Id::Info, Info, "Diagnostics", "App and player log", String::from("/data/nuvio-rs/nuvio-rs.log")),
                 ],
             Cat::About => alloc::vec![
-                row(Id::Info, Info, "Version", if self.newer_version().is_some() { "An update is available. Install it from the banner on Home" } else { "Native PS5 client" }, format!("v{}", VERSION)),
+                match self.newer_version() {
+                    Some(v) => row(Id::Update, Action, "Version", "An update is available. Press Cross to install it", format!("v{} (new: v{})", VERSION, v)),
+                    None => row(Id::Info, Info, "Version", "Native PS5 client", format!("v{}", VERSION)),
+                },
                 row(Id::UpdateNotice, Toggle(self.update_on), "Tell me about updates", "Asks GitHub for the newest version once a day. Sends nothing about you", none()),
                 row(Id::Info, Info, "Report a problem", "Send your firmware and /data/nuvio-rs/nuvio-rs.log, no other files", String::from("github.com/mutexfs/nuvio-rs-ps5")),
                 row(Id::Info, Info, "Title ID", "PS5 application", String::from("PPSA98787")),
@@ -3838,7 +3848,7 @@ impl AppState {
         AppAction::None
     }
 
-    fn activate_setting(&mut self, id: SettingId) -> AppAction {
+    pub fn activate_setting(&mut self, id: SettingId) -> AppAction {
         match id {
             SettingId::Theme => self.theme = self.theme.next(),
             SettingId::Amoled => self.oled_true_black = !self.oled_true_black,
@@ -3875,6 +3885,14 @@ impl AppState {
             SettingId::PreferDv => self.settings_prefer_dv = !self.settings_prefer_dv,
             SettingId::Hdr => self.settings_hdr = !self.settings_hdr,
             SettingId::Restart => return AppAction::Restart,
+            // Also for who closed the banner on Home.
+            SettingId::Update => {
+                self.update_hidden.clear();
+                self.settings_dirty = true;
+                self.go_home();
+                self.update_open_info();
+                return core::mem::replace(&mut self.update_action, AppAction::None);
+            }
             SettingId::HdrPeak => self.hdr_peak = (self.hdr_peak + 1) % HDR_PEAKS.len(),
             SettingId::SourceText => self.source_text = !self.source_text,
             SettingId::SourceRange => self.source_range = (self.source_range + 1) % SOURCE_RANGES.len(),
