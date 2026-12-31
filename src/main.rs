@@ -101,6 +101,7 @@ extern "C" {
     fn nuvio_preview_find(ms: i64, off: *mut i64) -> c_int;
     fn nuvio_player_row(quads: *const gpu_ui::Quad, back: c_int, n: c_int);
     fn nuvio_row_init() -> c_int;
+    fn evo_agc_runtime_read_scanout(bgra: *mut u32, w: c_int, h: c_int);
     fn nuvio_ui_texture(id: u32, argb: *const u32, w: c_int, h: c_int, white: c_int) -> c_int;
     fn nuvio_player_frame_ready() -> c_int;
     fn nuvio_player_ended() -> c_int;
@@ -2129,7 +2130,7 @@ struct RowStats {
 }
 
 impl RowStats {
-    /// Refreshes of the screen since the last call.
+    /// Time since the last call in 1/120 s.
     fn frame(&mut self, now: i64) -> i64 {
         let gap = if self.last > 0 { now - self.last } else { 17 };
         self.last = now;
@@ -2137,10 +2138,10 @@ impl RowStats {
         self.time += gap;
         // The first one also draws the controls.
         if self.frames > 2 {
-            self.late += (gap > 25) as u32;
+            self.late += (gap > 20) as u32;
             self.longest = self.longest.max(gap);
         }
-        ((gap * 60 + 500) / 1000).max(1)
+        ((gap * 120 + 500) / 1000).max(1)
     }
 
     fn work(&mut self, ms: i64) {
@@ -3148,7 +3149,8 @@ unsafe fn run_playback_loop(
                 }
             }
         }
-        if !SHOT.is_empty() {
+        let screen_shot = SHOT.starts_with("shotscreen");
+        if !SHOT.is_empty() && !screen_shot {
             save_shot(osd_fb);
         }
         let tr = nuvio_player_present_tick(
@@ -3158,6 +3160,12 @@ unsafe fn run_playback_loop(
             if show { 1 } else { 0 },
             if dirty { 1 } else { 0 },
         );
+        if screen_shot {
+            // What is really on the screen, film and all.
+            let mut all = vec![0u32; 3840 * 2160];
+            evo_agc_runtime_read_scanout(all.as_mut_ptr(), 3840, 2160);
+            save_shot(&all);
+        }
         let after = nuvio_now_ms();
         if dirty {
             PERF.osd.add(after - t_osd);

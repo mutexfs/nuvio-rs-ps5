@@ -68,7 +68,7 @@ pub fn motion() {
     gfx::set_zoom(100);
     let place = gfx::row_place();
     let frame = |row: &mut Row, film: &mut Film| {
-        row.tick(1);
+        row.tick(2);
         let before = film.loads;
         row.draw(&place, film);
         film.most = film.most.max(film.loads - before);
@@ -164,7 +164,7 @@ pub fn motion() {
     row.start(3_000, 6_000);
     for f in 0..400 {
         row.hold(1, 120_000, 6.0);
-        row.tick(1 + f % 9);
+        row.tick(1 + f % 13);
         row.draw(&place, &mut film);
         assert!(row.target() <= 6_000);
     }
@@ -195,7 +195,7 @@ pub fn pictures(name: &str, mut under: impl FnMut(&mut [u32], &[Quad])) {
         } else {
             row.release();
         }
-        row.tick(1);
+        row.tick(2);
         row.draw(&place, &mut film);
         match f {
             40 => show(&mut row, "gliding"),
@@ -208,7 +208,7 @@ pub fn pictures(name: &str, mut under: impl FnMut(&mut [u32], &[Quad])) {
     let mut film = Film::new(60_000, 4_100_000);
     row.start(4_040_000, END);
     for _ in 0..60 {
-        row.tick(1);
+        row.tick(2);
         row.draw(&place, &mut film);
     }
     show(&mut row, "waiting");

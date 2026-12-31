@@ -1,8 +1,8 @@
 //! The row of pictures while the bar is moved.
 //!
 //! Everything that moves here is drawn by the GPU, over the film and over the controls, which
-//! stay as they are. So one step costs a few boxes, and the row can follow the screen at 60
-//! pictures a second while the film underneath has 24.
+//! stay as they are. So one step costs a few boxes, and the row can follow the screen at 60 or
+//! 120 pictures a second while the film underneath has 24.
 //!
 //! Places are counted in tiles: tile k is the film at k * step. The row glides while a button is
 //! held and comes to rest on a tile.
@@ -231,9 +231,10 @@ impl Row {
         self.goal = to_goal.map(|_| (ms / step) as f32);
     }
 
-    /// Moves on by `frames` of the screen.
-    pub fn tick(&mut self, frames: i64) {
-        let dt = frames.clamp(1, 4) as f32 / 60.0;
+    /// Moves on by `n` times 1/120 s: whole refreshes of a screen with 60 or 120 Hz, so that the
+    /// clock's own small errors cannot be seen.
+    pub fn tick(&mut self, n: i64) {
+        let dt = n.clamp(1, 8) as f32 / 120.0;
         self.frames += 1;
         self.show += ((self.on as i32 as f32) - self.show) * ease(dt / 0.07);
         if !self.on {
