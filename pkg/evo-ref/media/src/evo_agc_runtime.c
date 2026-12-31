@@ -4754,13 +4754,21 @@ static int agc_interp_present_single(int slot, const agc_interp_plan_t *ipl, con
     return rc;
 }
 
+/* Nuvio RS: width of one pixel of the video divided by its height. */
+static float g_pixel_aspect = 1.0f;
+
+void evo_agc_runtime_set_pixel_aspect(float aspect)
+{
+    g_pixel_aspect = aspect > 0.0f ? aspect : 1.0f;
+}
+
 /* The Off quad's NDC half-extents for Fit (0) / Fill (1) / Stretch (2). */
 static void agc_video_scale(int disp_w, int disp_h, int view_mode, float *sx, float *sy)
 {
     *sx = 1.0f;
     *sy = 1.0f;
     if (view_mode != 2 && disp_w > 0 && disp_h > 0 && g_agc_dev.width > 0 && g_agc_dev.height > 0) {
-        float va = (float)disp_w / (float)disp_h;
+        float va = (float)disp_w / (float)disp_h * g_pixel_aspect;
         float sa = (float)g_agc_dev.width / (float)g_agc_dev.height;
         if (view_mode == 0) { /* FIT (letterbox) */
             if (va > sa) *sy = sa / va; else *sx = va / sa;

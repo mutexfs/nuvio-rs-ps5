@@ -423,6 +423,9 @@ void evo_agc_runtime_set_hdr_static_peak(int nits);
  * 0 off/passthrough, 1 static peak, 2 Dolby Vision per-shot. */
 int  evo_agc_runtime_hdr_map_mode(void);
 
+/* Nuvio RS: pixel width divided by pixel height of the video, 1 when square. */
+void evo_agc_runtime_set_pixel_aspect(float aspect);
+
 /* Draw the video quad. Returns 0 when the quad was emitted (and the current
  * backbuffer stamped with pts_us), -1 when the frame was rejected.
  * `dovi` is the frame's evo_dovi_params for a Dolby Vision Profile 5 source,

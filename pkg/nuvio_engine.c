@@ -1020,6 +1020,17 @@ void nuvio_player_set_hdr(int on, int peak) {
     evo_agc_runtime_set_hdr_peak(peak);
 }
 
+/* Pixels are not always square: DVDs store 4:3 and 16:9 in the same 720 pixels. */
+static float g_pixel_aspect = 1.0f;
+
+static float pixel_aspect(AVFrame *frame) {
+    if (!g_fmt || g_vidx < 0) return 1.0f;
+    AVRational r = av_guess_sample_aspect_ratio(g_fmt, g_fmt->streams[g_vidx], frame);
+    float a = r.num > 0 && r.den > 0 ? (float)av_q2d(r) : 1.0f;
+    /* Nearly square is rounding in the file, far off is a broken header. */
+    return (a > 0.99f && a < 1.01f) || a < 0.25f || a > 4.0f ? 1.0f : a;
+}
+
 /* The transfer of a picture. Software decoders leave it unset now and then. */
 static int picture_trc(const pp_frame *f) {
     if (g_stream_color_trc == AVCOL_TRC_SMPTE2084 || g_stream_color_trc == AVCOL_TRC_ARIB_STD_B67) return g_stream_color_trc;
@@ -1813,6 +1824,9 @@ static void *video_thread_fn(void *arg) {
         memset(&frm, 0, sizeof(frm));
         int rr = evo_vdec_receive(g_vdec, &frm);
         if (rr == 1 || rr == 2) {
+            /* AVI has no field for it: there only the picture itself knows. */
+            AVFrame *shape = (AVFrame *)evo_vdec_ffmpeg_avframe(g_vdec);
+            if (shape) g_pixel_aspect = pixel_aspect(shape);
             if (my_serial != g_seek_serial) continue;
             if (rr == 2) {
                 AVFrame *avf = (AVFrame *)evo_vdec_ffmpeg_avframe(g_vdec);
@@ -2160,6 +2174,12 @@ int nuvio_player_open(const char *url, int user_id) {
     colour_from_headers(vpar);
     colour_from_dovi(vpar);
     g_stream_color_trc = (int)vpar->color_trc;
+    g_pixel_aspect = pixel_aspect(NULL);
+    if (g_pixel_aspect != 1.0f) {
+        char pb[96];
+        snprintf(pb, sizeof(pb), "[engine] pixel shape: %d/1000", (int)(g_pixel_aspect * 1000.0f));
+        elog(pb);
+    }
     evo_agc_runtime_set_hdr_static_peak(colour_peak(vpar));
     g_dv_profile = evo_dovi_stream_profile(vpar);
     g_dv_has_rpu = evo_dovi_stream_has_rpu(vpar);
@@ -2781,6 +2801,7 @@ static int draw_picture(const pp_frame *frm, int trc, const uint32_t *osd_argb, 
     int coded_h = (frm->coded_height > 0) ? (int)frm->coded_height : (int)frm->height;
 
     evo_agc_runtime_set_player_mode(1);
+    evo_agc_runtime_set_pixel_aspect(g_pixel_aspect);
     int brc = evo_agc_blit_yuv(
         frm->planes[0], frm->strides[0],
         semi ? frm->planes[1] : NULL, semi ? frm->strides[1] : 0,
