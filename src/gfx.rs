@@ -2644,10 +2644,11 @@ fn bit_width(b: &Bit, px: f32, weight: i32) -> usize {
 
 fn draw_bits(fb: &mut [u32], images: &mut ImageStore, x: usize, y: usize, line: &[Bit], px: f32, line_h: usize, color: u32, weight: i32) {
     let size = (px * 1.15) as usize;
+    let ty = (y + line_h / 2).saturating_sub(line_box_px(px) / 2);
     let mut at = x;
     for b in line {
         match b {
-            Bit::Text(t) => text(fb, at, y, t, px, color, weight),
+            Bit::Text(t) => text(fb, at, ty, t, px, color, weight),
             Bit::Pic(n) => {
                 let key = emoji::image_key(*n);
                 if !images.is_cached(&key) {
@@ -2666,30 +2667,143 @@ fn draw_bits(fb: &mut [u32], images: &mut ImageStore, x: usize, y: usize, line: 
 
 /// A source in the add-on's own words (StreamCard in StreamScreen.kt).
 struct OwnText {
-    name: Vec<Vec<Bit>>,
-    below: Vec<Vec<Bit>>,
+    /// Each line as it is drawn, and whether it belongs to the name.
+    lines: Vec<(Vec<Bit>, bool)>,
 }
 
 const STREAM_CARD_H: usize = 204; // 102dp
+/// Cards with the add-on's text are tighter, so that more of them fit.
+const OWN_PAD: usize = 10;
+const OWN_NAME_LH: usize = 32;
+const OWN_LH: usize = 28;
+const OWN_GAP: usize = 20;
+/// Above and below the text: padding, gap and the row of chips.
+const OWN_FRAME: usize = OWN_PAD * 2 + 4 + 40;
 
-fn own_text(stream: &StreamEntry, card_w: usize) -> Option<OwnText> {
+/// Lines until `room_h` is full, `each` at most for one line of the add-on.
+fn own_text(stream: &StreamEntry, card_w: usize, room_h: usize, each: usize) -> Option<OwnText> {
     let (name, below) = stream.about.split_once('\u{1}')?;
-    let room = card_w.saturating_sub(dp(16.0) * 2 + dp(120.0));
-    let lines = |t: &str, px: f32, weight: i32, each: usize, max: usize| {
-        let mut out: Vec<Vec<Bit>> = Vec::new();
-        for l in t.lines() {
+    let room = card_w.saturating_sub(dp(16.0) * 2 + dp(110.0));
+    let mut own = OwnText { lines: Vec::new() };
+    let mut used = 0;
+    'all: for (part, is_name) in [(name, true), (below, false)] {
+        let (px, weight, lh) = if is_name { (FS_TITLE_S, WEIGHT_MEDIUM, OWN_NAME_LH) } else { (FS_BODY_S, WEIGHT_REGULAR, OWN_LH) };
+        for l in part.lines() {
             // Room for the dots of a line that is cut.
-            out.extend(emoji::wrap(l, room.saturating_sub(dp(10.0)), each, &|b| bit_width(b, px, weight)));
+            let mut wrapped = emoji::wrap(l, room.saturating_sub(dp(10.0)), each, &|b| bit_width(b, px, weight));
+            // Empty lines only where there is room for everything.
+            if wrapped.is_empty() && each > 2 && !own.lines.is_empty() {
+                wrapped.push(Vec::new());
+            }
+            for line in wrapped {
+                if used + lh > room_h {
+                    if let Some((last, _)) = own.lines.last_mut() {
+                        let dots = String::from("\u{2026}");
+                        if !matches!(last.last(), Some(Bit::Text(t)) if t.ends_with(&dots)) {
+                            last.push(Bit::Text(dots));
+                        }
+                    }
+                    break 'all;
+                }
+                used += lh;
+                own.lines.push((line, is_name));
+            }
         }
-        out.truncate(max);
-        out
-    };
-    let own = OwnText { name: lines(name, FS_TITLE_M, WEIGHT_MEDIUM, 2, 3), below: lines(below, FS_BODY_S, WEIGHT_REGULAR, 2, 9) };
-    (!own.name.is_empty() || !own.below.is_empty()).then_some(own)
+    }
+    (!own.lines.is_empty()).then_some(own)
 }
 
-fn stream_card_h(own: Option<&OwnText>) -> usize {
-    own.map_or(0, |o| dp(16.0) * 2 + o.name.len() * LH_TITLE_M + dp(4.0) + o.below.len() * LH_BODY_S + dp(8.0) + dp(20.0)).max(STREAM_CARD_H)
+/// The text and height of a card in a list `avail` high. At normal menu size three fit; the one with
+/// the focus grows as far as its text needs.
+fn own_card(stream: &StreamEntry, card_w: usize, avail: usize, focused: bool) -> (Option<OwnText>, usize) {
+    let room = if focused { avail } else { avail.saturating_sub(OWN_GAP * 2) / 3 };
+    // Five lines at least, also with the largest menu size.
+    let room = room.saturating_sub(OWN_FRAME).max(OWN_NAME_LH + OWN_LH * 4);
+    match own_text(stream, card_w, room, if focused { 40 } else { 2 }) {
+        Some(own) => {
+            let text: usize = own.lines.iter().map(|l| if l.1 { OWN_NAME_LH } else { OWN_LH }).sum();
+            // Never lower than the add-on's logo and name.
+            let h = (OWN_FRAME + text).max(OWN_PAD * 2 + dp(32.0) + dp(4.0) + LH_LABEL_S);
+            (Some(own), h.min(avail))
+        }
+        None => (None, STREAM_CARD_H.min(avail)),
+    }
+}
+
+/// The height of such a card, for the tests.
+#[allow(dead_code)]
+pub fn own_card_height(stream: &StreamEntry, card_w: usize, avail: usize, focused: bool) -> usize {
+    own_card(stream, card_w, avail, focused).1
+}
+
+/// The card at the top of a list of cards of different heights. It stays where it was
+/// (`top`) until the focus would leave the list.
+pub fn list_top(top: usize, focus: usize, len: usize, avail: usize, gap: usize, height: &mut dyn FnMut(usize) -> usize) -> usize {
+    // No card is so low that more than eight fit, so a far jump measures no more.
+    let mut top = top.min(focus).max(focus.saturating_sub(7));
+    let mut used: usize = (top..=focus).map(|i| height(i) + gap).sum();
+    while top < focus && used > avail + gap {
+        used -= height(top) + gap;
+        top += 1;
+    }
+    // At the end of the list no room stays empty while cards are hidden above.
+    for i in focus + 1..len {
+        if used > avail + gap {
+            break;
+        }
+        used += height(i) + gap;
+    }
+    while top > 0 && used + height(top - 1) <= avail {
+        top -= 1;
+        used += height(top) + gap;
+    }
+    top
+}
+
+/// The list with the add-on's own text: cards as high as their text, and the next one
+/// peeking in up to `clip`.
+#[allow(clippy::too_many_arguments)]
+fn draw_own_cards(fb: &mut [u32], state: &AppState, images: &mut ImageStore, filtered: &[usize], x: usize, y: usize, w: usize, avail: usize, clip: usize, p: &Palette) {
+    let gap = OWN_GAP;
+    let focus = state.stream_idx.min(filtered.len() - 1);
+    // Only the cards near the screen are laid out, each once.
+    let mut seen: Vec<(usize, Option<OwnText>, usize)> = Vec::new();
+    let card = |seen: &mut Vec<(usize, Option<OwnText>, usize)>, i: usize| {
+        seen.iter().position(|c| c.0 == i).unwrap_or_else(|| {
+            let (own, h) = state.streams.get(filtered[i]).map_or((None, 0), |s| own_card(s, w, avail, i == focus));
+            seen.push((i, own, h));
+            seen.len() - 1
+        })
+    };
+    images.list_top = list_top(images.list_top, focus, filtered.len(), avail, gap, &mut |i| {
+        let at = card(&mut seen, i);
+        seen[at].2
+    });
+    // Whatever runs past the bottom is painted over with what was there before.
+    let below = zp(clip).min(HEIGHT) * WIDTH..WIDTH * HEIGHT;
+    let saved: Vec<u32> = if gpu_ui::on() {
+        gpu_ui::only(0, 0, WIDTH, zp(clip));
+        Vec::new()
+    } else {
+        fb[below.clone()].to_vec()
+    };
+    let mut sy = y;
+    for i in images.list_top..filtered.len() {
+        if sy >= clip {
+            break;
+        }
+        let at = card(&mut seen, i);
+        let (_, own, h) = &seen[at];
+        if let Some(stream) = state.streams.get(filtered[i]) {
+            draw_stream_card(fb, images, state, x, sy, w, *h, stream, own.as_ref(), focus == i, p);
+        }
+        sy += h + gap;
+    }
+    if gpu_ui::on() {
+        gpu_ui::all();
+    } else {
+        fb[below].copy_from_slice(&saved);
+    }
 }
 
 fn draw_stream_card(
@@ -2711,8 +2825,9 @@ fn draw_stream_card(
         stroke_rounded(fb, x.saturating_sub(dp(2.0)), y.saturating_sub(dp(2.0)), w + dp(4.0), h + dp(4.0), r + dp(2.0), dp(2.0), p.focus_ring);
     }
     let pad = dp(16.0);
+    let pad_y = if own.is_some() { OWN_PAD } else { pad };
     let bx = x + pad;
-    let by = y + pad;
+    let by = y + pad_y;
     // Right addon column (logo 32dp + labelSmall addon name).
     let src = if stream.name.is_empty() { "Add-On" } else { stream.name.as_str() };
     let logo_url = state
@@ -2744,14 +2859,14 @@ fn draw_stream_card(
     let content_w = w.saturating_sub(pad * 2 + dp(120.0));
     if let Some(own) = own {
         let mut ty = by;
-        for l in &own.name {
-            draw_bits(fb, images, bx, ty, l, FS_TITLE_M, LH_TITLE_M, p.text_primary, WEIGHT_MEDIUM);
-            ty += LH_TITLE_M;
-        }
-        ty += dp(4.0);
-        for l in &own.below {
-            draw_bits(fb, images, bx, ty, l, FS_BODY_S, LH_BODY_S, p.text_secondary, WEIGHT_REGULAR);
-            ty += LH_BODY_S;
+        for (l, is_name) in &own.lines {
+            let (px, lh, color, weight) = if *is_name {
+                (FS_TITLE_S, OWN_NAME_LH, p.text_primary, WEIGHT_MEDIUM)
+            } else {
+                (FS_BODY_S, OWN_LH, p.text_secondary, WEIGHT_REGULAR)
+            };
+            draw_bits(fb, images, bx, ty, l, px, lh, color, weight);
+            ty += lh;
         }
     } else {
         let name = truncate_fit(&crate::streams::one_line(&stream.title), FS_TITLE_M, WEIGHT_MEDIUM, content_w);
@@ -2784,7 +2899,7 @@ fn draw_stream_card(
     }
     let mut chx = bx;
     let chip_h = dp(20.0);
-    let chip_y = y + h - pad - chip_h;
+    let chip_y = y + h - pad_y - chip_h;
     for (i, b) in badges.iter().take(8).enumerate() {
         let tw = text_width_px(b, FS_LABEL_S, WEIGHT_MEDIUM);
         let cw = tw + dp(12.0);
@@ -3059,39 +3174,35 @@ fn draw_streams(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
         return;
     }
 
-    let gap = dp(12.0); // 24
     let avail = card_y + card_h - inner_pad - y;
     let focus_idx = state.stream_idx.min(filtered.len().saturating_sub(1));
-    // Cards have the height of their text. As many as fit, the one with the focus last.
-    let card = |fi: usize| {
-        let s = state.streams.get(*filtered.get(fi)?)?;
-        let own = if state.source_text { own_text(s, iw) } else { None };
-        Some((fi, s, stream_card_h(own.as_ref()).min(avail), own))
+    if state.source_text {
+        draw_own_cards(fb, state, images, &filtered, ix, y, iw, avail, card_y + card_h, p);
+        return;
+    }
+    let stream_card_h = STREAM_CARD_H;
+    let stream_gap = dp(12.0); // 24
+    let visible = ((avail + stream_gap) / (stream_card_h + stream_gap)).max(1);
+    let first = if focus_idx >= visible {
+        focus_idx + 1 - visible
+    } else {
+        0
     };
-    let mut cards: Vec<_> = card(focus_idx).into_iter().collect();
-    let mut used = cards.first().map_or(0, |c| c.2);
-    let mut before = focus_idx;
-    while before > 0 {
-        match card(before - 1) {
-            Some(c) if used + gap + c.2 <= avail => {
-                used += gap + c.2;
-                cards.push(c);
-                before -= 1;
-            }
-            _ => break,
+    for slot in 0..visible {
+        let fi = first + slot;
+        let real_idx = match filtered.get(fi) {
+            Some(&v) => v,
+            None => continue,
+        };
+        let stream = match state.streams.get(real_idx) {
+            Some(s) => s,
+            None => continue,
+        };
+        let sy = y + slot * (stream_card_h + stream_gap);
+        if sy + stream_card_h > card_y + card_h - inner_pad + 4 {
+            break;
         }
-    }
-    cards.reverse();
-    let mut after = focus_idx + 1;
-    while let Some(c) = card(after).filter(|c| used + gap + c.2 <= avail) {
-        used += gap + c.2;
-        cards.push(c);
-        after += 1;
-    }
-    let mut sy = y;
-    for (fi, stream, h, own) in &cards {
-        draw_stream_card(fb, images, state, ix, sy, iw, *h, stream, own.as_ref(), focus_idx == *fi, p);
-        sy += h + gap;
+        draw_stream_card(fb, images, state, ix, sy, iw, stream_card_h, stream, None, focus_idx == fi, p);
     }
 }
 

@@ -2319,25 +2319,7 @@ fn render_previews() {
     gfx::render_app(&mut fb, &state, &mut images);
     save_png("/work/previews/detail_streams.png", &fb);
     println!("rendered /work/previews/detail_streams.png");
-    {
-        // The add-on's own words, as AIOStreams, Torrentio and others write them.
-        let (keep, at) = (state.streams.clone(), state.stream_idx);
-        let texts = [
-            ("\u{2728} 1080p | \u{26A1} Cached | \u{1F4BE} 1.71 GB", "\u{1F3AC} The Big Bang Theory \u{1F342} S10 \u{1F39F}\u{FE0F} E18\n\u{1F3A5} BluRay \u{1F39E}\u{FE0F} AVC \u{23F1}\u{FE0F} 19m:55s\n\u{1F3A7} DTS | DD \u{1F50A} 5.1 \u{1F5E3}\u{FE0F} \u{1F1EC}\u{1F1E7} / \u{1F1F7}\u{1F1FA} \u{1F4DD} \u{1F1EC}\u{1F1E7} / \u{1F1F7}\u{1F1FA}\n\u{1F4E6} 1.71 GB / 43.4 GB \u{1F4CA} 11.5 Mbps\n\u{26A1} Pronto (TB) \u{1F50D} STorz"),
-            ("Torrentio\n4k DV | HDR", "Some.Very.Long.Film.Name.2024.2160p.UHD.BluRay.REMUX.DV.HDR.HEVC.TrueHD.7.1.Atmos-GROUP.With.Even.More.Words.mkv\n\u{1F464} 120 \u{1F4BE} 58.12 GB \u{2699}\u{FE0F} TorrentGalaxy\nMulti Audio / \u{1F1E7}\u{1F1F7} / \u{1F1EA}\u{1F1F8} / \u{1F1EE}\u{1F1F3}"),
-            ("\u{1D5D4}\u{1D5F0}\u{1D601}\u{1D5F6}\u{1D5FC}\u{1D5FB} 7\u{FE0F}\u{20E3}", "One line only \u{25B8} \u{1F468}\u{200D}\u{1F4BB} \u{44F}\u{437}\u{44B}\u{43A}"),
-        ];
-        for (s, (name, below)) in state.streams.iter_mut().zip(texts.iter().cycle()) {
-            s.about = format!("{}\u{1}{}", name, below);
-        }
-        state.source_text = true;
-        for (i, name) in ["first", "third"].iter().enumerate() {
-            state.stream_idx = i * 2;
-            gfx::render_app(&mut fb, &state, &mut images);
-            save_png(&format!("/work/previews/sources_own_text_{}.png", name), &fb);
-        }
-        (state.streams, state.stream_idx, state.source_text) = (keep, at, false);
-    }
+    own_text_previews(&mut fb, &mut state, &mut images);
     let title = core::mem::replace(&mut state.streams[0].title, String::from("The.Lord.of.the.Rings.The.Fellowship.of.the.Ring.2001.EXTENDED.2160p.UHD.BluRay.REMUX.DV.HDR10.HEVC.TrueHD.7.1.Atmos-GROUPNAME.mkv"));
     gfx::render_app(&mut fb, &state, &mut images);
     save_png("/work/previews/detail_streams_long.png", &fb);
@@ -2720,6 +2702,96 @@ fn track_panel() {
     println!("PASS audio & subtitles screen");
 }
 
+const OWN_AIO: (&str, &str) = ("\u{26A1} 2160p \u{2022} AIOStreams", "\u{1F3AC} Big Buck Bunny (2008)\n\u{1F3A5} BluRay REMUX \u{1F39E}\u{FE0F} HEVC \u{1F4FA} DV \u{2022} HDR\n\u{1F3A7} TrueHD \u{2022} Atmos \u{1F50A} 7.1 \u{1F5E3}\u{FE0F} \u{1F1EC}\u{1F1E7} / \u{1F1E9}\u{1F1EA}\n\u{1F4DD} \u{1F1EC}\u{1F1E7} / \u{1F1EB}\u{1F1F7} / \u{1F1EA}\u{1F1F8}\n\u{1F4E6} 58.1 GB \u{1F4CA} 61 Mbps \u{26A1} Ready (TB)");
+const OWN_TORRENTIO: (&str, &str) = ("Torrentio\n4k DV | HDR", "Big.Buck.Bunny.2008.2160p.mkv\n\u{1F464} 120 \u{1F4BE} 58.12 GB \u{2699}\u{FE0F} SomeTracker\nMulti Audio / \u{1F1E7}\u{1F1F7} / \u{1F1EA}\u{1F1F8} / \u{1F1EE}\u{1F1F3}");
+const OWN_LONG: (&str, &str) = ("\u{1F4CB} Very detailed formatter", "\u{1F3AC} Big Buck Bunny (2008)\n\u{1F4C1} Big.Buck.Bunny.2008.2160p.UHD.BluRay.REMUX.DV.HDR10.HEVC.TrueHD.7.1.Atmos-GROUP.With.A.Very.Long.Name.That.Does.Not.End.Soon.mkv\n\u{1F3A5} BluRay REMUX\n\u{1F39E}\u{FE0F} HEVC 10bit\n\u{1F4FA} Dolby Vision \u{2022} HDR10\n\u{1F3A7} TrueHD Atmos\n\u{1F50A} 7.1\n\u{1F5E3}\u{FE0F} \u{1F1EC}\u{1F1E7} / \u{1F1E9}\u{1F1EA} / \u{1F1EB}\u{1F1F7}\n\u{1F4DD} \u{1F1EC}\u{1F1E7} / \u{1F1EA}\u{1F1F8}\n\n\u{1F4E6} 58.1 GB\n\u{1F4CA} 61 Mbps\n\u{23F1}\u{FE0F} 9m:56s\n\u{1F3F7}\u{FE0F} GROUP\n\u{26A1} Ready (TB)\n\u{1F50D} SomeIndex");
+const OWN_SHORT: (&str, &str) = ("AIOStreams", "\u{26A1} 720p \u{1F4E6} 700 MB");
+
+fn own_about(t: (&str, &str)) -> String {
+    format!("{}\u{1}{}", t.0, t.1)
+}
+
+fn own_text_previews(fb: &mut [u32], state: &mut app::AppState, images: &mut image::ImageStore) {
+    let keep = (state.streams.clone(), state.stream_idx, state.stream_pinned.clone(), state.menu_size);
+    let many = |kinds: &[(&str, &str)]| -> Vec<streams::StreamEntry> {
+        (0..10).map(|i| {
+            let mut s = keep.0[i % keep.0.len()].clone();
+            s.about = own_about(kinds[i % kinds.len()]);
+            s.url = format!("https://example.invalid/{}.mkv", i);
+            s
+        }).collect()
+    };
+    state.source_text = true;
+    let mixed = [OWN_AIO, OWN_TORRENTIO, OWN_SHORT, OWN_LONG, OWN_AIO];
+    let shots: [(&str, &[(&str, &str)], usize, usize); 8] = [
+        ("aio", &[OWN_AIO], 0, 0),
+        ("torrentio", &[OWN_TORRENTIO], 0, 0),
+        ("long", &[OWN_LONG, OWN_AIO], 0, 0),
+        ("short", &[OWN_SHORT], 0, 0),
+        ("mix_middle", &mixed, 3, 0),
+        ("mix_end", &mixed, 9, 0),
+        ("mix_up", &mixed, 5, 0),
+        ("large_menus", &[OWN_AIO, OWN_TORRENTIO], 0, 2),
+    ];
+    for (name, kinds, focus, size) in shots {
+        state.streams = many(kinds);
+        state.stream_pinned = state.streams[1].url.clone();
+        state.stream_idx = focus;
+        state.menu_size = size;
+        gpu_soft::render_app(fb, state, images);
+        save_png(&format!("/work/previews/sources_own_text_{}.png", name), fb);
+    }
+    state.menu_size = keep.3;
+    (state.streams, state.stream_idx, state.stream_pinned, state.source_text) = (keep.0, keep.1, keep.2, false);
+}
+
+/// Cards with the add-on's text: their heights, and the list that holds them.
+fn own_cards() {
+    let entry = |t: (&str, &str)| streams::StreamEntry { name: String::new(), title: String::new(), about: own_about(t), url: String::new(), badge: String::new(), size_label: String::new(), size_mb: 0, quality_score: 0, torrent: None, ready: 0 };
+    // The list on a 1080p screen: 712 high, cards 896 wide.
+    let (w, avail) = (896, 712);
+    let h = |t, focused| gfx::own_card_height(&entry(t), w, avail, focused);
+    for t in [OWN_AIO, OWN_TORRENTIO, OWN_LONG, OWN_SHORT] {
+        assert!(3 * h(t, false) + 2 * 20 <= avail, "three fit");
+        assert!(h(t, false) <= h(t, true) && h(t, true) <= avail);
+        // The focused one and two others, whatever their text.
+        if t.0 != OWN_LONG.0 {
+            assert!(h(t, true) + 2 * h(OWN_AIO, false) + 2 * 20 <= avail);
+        }
+    }
+    assert_eq!(h(OWN_SHORT, false), h(OWN_SHORT, true));
+    assert!(h(OWN_SHORT, false) < h(OWN_AIO, false));
+    assert!(h(OWN_LONG, true) > h(OWN_AIO, true));
+    let endless = "line\n".repeat(500);
+    assert!(h(("x", &endless), true) <= avail);
+
+    // Every card stays fully visible, going down and up again.
+    let sizes = [214usize, 130, 214, 186, 130, 130, 214, 600, 130, 214];
+    let (len, gap) = (800, 20);
+    let mut top = 0;
+    let downs = (0..len).chain((0..len).rev()).chain([799, 0, 400, 397, 401]);
+    for focus in downs {
+        let asked = core::cell::Cell::new(0);
+        let mut height = |i: usize| {
+            asked.set(asked.get() + 1);
+            if i == focus && sizes[i % 10] > 130 { sizes[i % 10] + 40 } else { sizes[i % 10] }
+        };
+        let before = top;
+        top = gfx::list_top(top, focus, len, avail, gap, &mut height);
+        assert!(asked.get() < 60, "only the cards near the screen: {}", asked.get());
+        let used: usize = (top..=focus).map(|i| height(i) + gap).sum();
+        assert!(top <= focus && used - gap <= avail, "focus {} from {}", focus, top);
+        // Inside the list nothing moves.
+        if focus > before && focus < len - 8 && (before..=focus).map(|i| height(i) + gap).sum::<usize>() - gap <= avail {
+            assert_eq!(top, before);
+        }
+    }
+    assert_eq!(gfx::list_top(5, 0, 1, avail, gap, &mut |_| 214), 0);
+    // A list that fits is never scrolled.
+    assert_eq!(gfx::list_top(2, 2, 3, avail, gap, &mut |_| 214), 0);
+    println!("PASS source cards with the add-on's text");
+}
+
 fn own_words() {
     use emoji::{bits, Bit::*};
     let t = |s: &str| Text(s.to_string());
@@ -2794,6 +2866,7 @@ fn main() {
     new_features::run();
     run_tests();
     own_words();
+    own_cards();
     track_names();
     track_panel();
     render_previews();

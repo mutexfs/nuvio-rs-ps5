@@ -212,6 +212,8 @@ pub struct ImageStore {
     /// Finished backdrop of the source list, so loading animations stay smooth.
     pub scene_key: String,
     pub scene: Vec<u32>,
+    /// The first card of the source list, when its cards differ in height.
+    pub list_top: usize,
     /// What moves on the details page.
     pub hero: crate::motion::Hero,
     fits: Vec<Fit>,
@@ -235,6 +237,7 @@ impl ImageStore {
             fail_log: Vec::new(),
             scene_key: String::new(),
             scene: Vec::new(),
+            list_top: 0,
             hero: Default::default(),
             fits: Vec::new(),
             later: Vec::new(),
