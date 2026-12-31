@@ -429,6 +429,29 @@ static void nuvio_blend(uint32_t *dst, uint32_t color, uint32_t cov) {
     *dst = (out_a << 24) | (r << 16) | (g << 8) | b;
 }
 
+/* While set, glyphs go here instead of into the picture (src/gpu_ui.rs).
+ * joined: the letter has to meet the next one, so it keeps its place between two pixels. */
+typedef void (*nuvio_glyph_sink)(int font, int glyph, int joined, float pen, float baseline, float px, uint32_t color);
+static nuvio_glyph_sink g_glyph_sink;
+
+void nuvio_font_set_sink(nuvio_glyph_sink sink) { g_glyph_sink = sink; }
+
+/* The fonts by number: 0-3 Inter, 4-5 Arabic, 6 music signs. */
+static int nuvio_font_number(const stbtt_fontinfo *font) {
+    if (font == &g_notes) return 6;
+    return font == &g_arabic[0] ? 4 : font == &g_arabic[1] ? 5 : (int)(font - g_fonts);
+}
+
+/* Coverage of one glyph at any size, moved right by shift (0 to 1 pixel); free with nuvio_font_glyph_free. */
+unsigned char *nuvio_font_glyph(int font, int glyph, float px, float shift, int *w, int *h, int *xoff, int *yoff) {
+    if (font < 0 || font > 6 || !g_font_ready) return NULL;
+    const stbtt_fontinfo *f = font == 6 ? &g_notes : font > 3 ? &g_arabic[font - 4] : &g_fonts[font];
+    float scale = stbtt_ScaleForMappingEmToPixels(f, px);
+    return stbtt_GetGlyphBitmapSubpixel(f, scale, scale, shift, 0.0f, glyph, w, h, xoff, yoff);
+}
+
+void nuvio_font_glyph_free(unsigned char *p) { stbtt_FreeBitmap(p, NULL); }
+
 /* Draw one line of text at (x, baseline_y). Returns advance width. */
 static float nuvio_draw_run(uint32_t *fb, int fb_w, int fb_h, float x,
                             float baseline_y, const unsigned char *s,
@@ -450,8 +473,10 @@ static float nuvio_draw_run(uint32_t *fb, int fb_w, int fb_h, float x,
         /* Joined letters have to meet, so they are not moved to whole pixels. */
         int joined = nuvio_is_rtl(cp) && pen >= 0.0f;
         int at = joined ? (int)pen : (int)(pen + 0.5f);
-        unsigned char *bmp = stbtt_GetGlyphBitmapSubpixel(font, scale, scale, joined ? pen - (float)at : 0.0f, 0.0f,
-                                                          glyph, &bw, &bh, &xoff, &yoff);
+        unsigned char *bmp = NULL;
+        if (g_glyph_sink) g_glyph_sink(nuvio_font_number(font), glyph, joined, pen, baseline_y, px, color);
+        else bmp = stbtt_GetGlyphBitmapSubpixel(font, scale, scale, joined ? pen - (float)at : 0.0f, 0.0f,
+                                                glyph, &bw, &bh, &xoff, &yoff);
         if (bmp && bw > 0 && bh > 0) {
             int base_x = at + xoff;
             int base_y = (int)(baseline_y + 0.5f) + yoff;

@@ -284,6 +284,7 @@ pub enum SettingId {
     SwitchProfile,
     Theme,
     Amoled,
+    GpuMenus,
     MenuSounds,
     MenuSharp,
     UpdateNotice,
@@ -652,6 +653,8 @@ pub struct AppState {
 
     pub theme: ThemeId,
     pub oled_true_black: bool,
+    /// Menus drawn by the GPU at the resolution of the screen.
+    pub gpu_menus: bool,
     /// Index in `MENU_SOUNDS`.
     pub menu_sounds: usize,
     /// Menus are enlarged to 4K with sharp edges.
@@ -888,6 +891,7 @@ impl AppState {
             sidebar_idx: 0,
             theme: ThemeId::White,
             oled_true_black: false,
+            gpu_menus: false,
             menu_sounds: 1,
             menu_sharp: true,
             update_on: true,
@@ -3451,6 +3455,7 @@ impl AppState {
                 row(Id::SubShadow, Toggle(self.sub_style.shadow_offset_px > 0), "Subtitle drop shadow", "Soft dark shadow behind subtitle text", none()),
                 row(Id::MenuSharp, Toggle(self.menu_sharp), "Sharper menus", "Clearer text and edges on a 4K TV", none()),
                 row(Id::MenuSounds, Choice, "Menu sounds", "Short sounds when you move, select or go back. Never during a video", String::from(MENU_SOUNDS[self.menu_sounds % MENU_SOUNDS.len()].0)),
+                row(Id::GpuMenus, Toggle(self.gpu_menus), "4K menus (experimental)", "The graphics chip draws the menus, sharp on a 4K TV. Turn it off if something looks wrong", none()),
             ],
             2 => alloc::vec![
                 row(Id::Info, Info, "Home layout", "Large hero with poster rows", String::from("Modern")),
@@ -3593,6 +3598,7 @@ impl AppState {
         match id {
             SettingId::Theme => self.theme = self.theme.next(),
             SettingId::Amoled => self.oled_true_black = !self.oled_true_black,
+            SettingId::GpuMenus => self.gpu_menus = !self.gpu_menus,
             SettingId::UpdateNotice => self.update_on = !self.update_on,
             SettingId::MenuSharp => self.menu_sharp = !self.menu_sharp,
             SettingId::MenuSounds => self.menu_sounds = (self.menu_sounds + 1) % MENU_SOUNDS.len(),
@@ -3673,6 +3679,7 @@ impl AppState {
         json::to_string(&json::object(&[
             ("theme", json::s(self.theme.label())),
             ("amoled", json::boolean(self.oled_true_black)),
+            ("gpu_menus", json::boolean(self.gpu_menus)),
             ("menu_sounds", n(self.menu_sounds)),
             ("menu_sharp", json::boolean(self.menu_sharp)),
             ("update_notice", json::boolean(self.update_on)),
@@ -3743,6 +3750,7 @@ impl AppState {
             self.recent_searches = list.iter().filter_map(Value::as_str).take(MAX_RECENT_SEARCHES).map(String::from).collect();
         }
         self.oled_true_black = flag("amoled", self.oled_true_black);
+        self.gpu_menus = flag("gpu_menus", false);
         self.update_on = flag("update_notice", true);
         let version = |k: &str| v.get(k).and_then(Value::as_str).filter(|t| version_of(t).is_some()).map(String::from).unwrap_or_default();
         self.update_latest = version("update_latest");

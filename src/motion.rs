@@ -4,6 +4,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::gpu_ui::{self, Quad};
+
 const MOVE_MS: f32 = 520.0;
 const FADE_MS: f32 = 420.0;
 const LONG_AGO: u32 = 100_000;
@@ -58,6 +60,10 @@ pub struct Block {
     /// How it looked when it last stood still, and what it blends from.
     last: Shot,
     old: Shot,
+    /// The same for gpu_ui, and where in the recording this block starts.
+    last_quads: Vec<Quad>,
+    old_quads: Vec<Quad>,
+    mark: usize,
 }
 
 /// A piece of the screen.
@@ -83,7 +89,12 @@ impl Block {
     /// Its place, and how much of it shows (0 to 256).
     pub fn go(&mut self, what: &str, to: usize, now: u32, delay: u32, rise: usize, jump: bool, moving: &mut bool) -> (usize, u32) {
         let fresh = self.what.is_empty();
+        if gpu_ui::on() {
+            self.mark = gpu_ui::mark();
+        }
         if jump {
+            self.old_quads.clear();
+            self.last_quads.clear();
             self.t0 = now.wrapping_sub(LONG_AGO);
             self.old = Shot::default();
             self.last = Shot::default();
@@ -93,6 +104,8 @@ impl Block {
             // What is kept may belong to the title before this one.
             let last = core::mem::take(&mut self.last);
             self.old = if fresh { Shot::default() } else { last };
+            let last = core::mem::take(&mut self.last_quads);
+            self.old_quads = if fresh { Vec::new() } else { last };
         }
         if self.what != what {
             self.what = String::from(what);
@@ -110,6 +123,17 @@ impl Block {
 
     /// After it was drawn in this box: lets only a part show, over what was there.
     pub fn show(&mut self, fb: &mut [u32], base: &[u32], stride: usize, x: usize, y: usize, w: usize, h: usize, shown: u32) {
+        if gpu_ui::on() {
+            if shown >= 256 {
+                self.old_quads.clear();
+                self.last_quads = gpu_ui::since(self.mark);
+            } else {
+                let part = shown as f32 / 256.0;
+                gpu_ui::thin(self.mark, part);
+                gpu_ui::replay(&self.old_quads, 1.0 - part);
+            }
+            return;
+        }
         let w = w.min(stride.saturating_sub(x));
         let h = h.min((fb.len().min(base.len()) / stride).saturating_sub(y));
         if shown >= 256 {
@@ -162,6 +186,10 @@ pub struct Hero {
     /// What is on the screen behind the text.
     pub base: Vec<u32>,
     t0: u32,
+    /// The pictures above belong to gpu_ui, as quads.
+    pub gpu: bool,
+    pub scene_quads: Vec<Quad>,
+    before_quads: Vec<Quad>,
 }
 
 impl Hero {
@@ -180,6 +208,25 @@ impl Hero {
         self.scene.clear();
         self.scene.extend_from_slice(picture);
         self.t0 = now;
+    }
+
+    /// The same for a recording: quads is the finished backdrop.
+    pub fn set_scene_quads(&mut self, key: &str, quads: Vec<Quad>, now: u32, jump: bool) {
+        self.key = String::from(key);
+        let before = core::mem::replace(&mut self.scene_quads, quads);
+        self.before_quads = if jump { Vec::new() } else { before };
+        self.t0 = now;
+    }
+
+    pub fn backdrop_quads(&mut self, now: u32) {
+        let shown = if self.before_quads.is_empty() { 1.0 } else { curve(part(now, self.t0, FADE_MS)) };
+        if shown < 1.0 {
+            self.moving = true;
+            gpu_ui::replay(&self.before_quads, 1.0);
+        } else {
+            self.before_quads = Vec::new();
+        }
+        gpu_ui::replay(&self.scene_quads, shown);
     }
 
     pub fn backdrop(&mut self, now: u32) {

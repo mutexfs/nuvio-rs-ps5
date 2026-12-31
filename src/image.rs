@@ -4,6 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::Cell;
 use core::ffi::{c_int, c_uint, c_void};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 extern "C" {
     fn nuvio_image_decode(
@@ -32,9 +33,17 @@ pub struct Texture {
     pub w: u32,
     pub h: u32,
     pub pixels: Vec<u32>,
+    /// Different for every picture, so its copy for the GPU can be found again.
+    pub id: u32,
 }
 
+static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+
 impl Texture {
+    pub fn new(w: u32, h: u32, pixels: Vec<u32>) -> Self {
+        Self { w, h, pixels, id: NEXT_ID.fetch_add(1, Ordering::Relaxed) & 0x3FFF_FFFF }
+    }
+
     pub fn byte_len(&self) -> usize {
         self.pixels.len() * 4
     }
@@ -75,6 +84,18 @@ fn mix4(a: u32, b: u32, t: u32) -> u32 {
     (rb & 0x00FF_00FF) | (ag & 0xFF00_FF00)
 }
 
+/// The part of a picture that fills a box of this shape: left, top, width, height.
+pub fn crop_of(tex: &Texture, w: usize, h: usize, crop: Crop) -> (f32, f32, f32, f32) {
+    let (tw, th) = (tex.w as f32, tex.h as f32);
+    let shape = w as f32 / h as f32;
+    let (cw, ch) = if tw / th > shape { (th * shape, th) } else { (tw, tw / shape) };
+    let (ox, oy) = match crop {
+        Crop::Center => ((tw - cw) * 0.5, (th - ch) * 0.5),
+        Crop::TopEnd => (tw - cw, 0.0),
+    };
+    (ox, oy, cw, ch)
+}
+
 /// Fills a box of `w` x `h` with the picture. Also says whether all of it is solid.
 pub fn cover(tex: &Texture, w: usize, h: usize, crop: Crop) -> (Vec<u32>, bool) {
     let (sw, sh) = (tex.w as usize, tex.h as usize);
@@ -83,13 +104,7 @@ pub fn cover(tex: &Texture, w: usize, h: usize, crop: Crop) -> (Vec<u32>, bool) 
         out.resize(w * h, 0);
         return (out, false);
     }
-    let (tw, th) = (sw as f32, sh as f32);
-    let shape = w as f32 / h as f32;
-    let (cw, ch) = if tw / th > shape { (th * shape, th) } else { (tw, tw / shape) };
-    let (ox, oy) = match crop {
-        Crop::Center => ((tw - cw) * 0.5, (th - ch) * 0.5),
-        Crop::TopEnd => (tw - cw, 0.0),
-    };
+    let (ox, oy, cw, ch) = crop_of(tex, w, h, crop);
     // For every place: the source pixel, the one after it, and how much of that one.
     let place = |i: usize, n: usize, from: f32, len: f32, max: usize| {
         let at = ((i as f32 + 0.5) / n as f32 * len + from - 0.5).clamp(0.0, (max - 1) as f32);
@@ -434,7 +449,7 @@ impl ImageStore {
                     nuvio_image_free(ptr as *mut c_void);
                 }
                 self.failed.retain(|f| f.url != url);
-                self.insert(&url, Texture { w: w as u32, h: h as u32, pixels });
+                self.insert(&url, Texture::new(w as u32, h as u32, pixels));
                 self.decode_ok = self.decode_ok.saturating_add(1);
             } else {
                 if self.fail_log.len() < 16 {
@@ -466,7 +481,7 @@ impl ImageStore {
             }
             nuvio_image_free(ptr as *mut c_void);
         }
-        self.insert(url, Texture { w: w as u32, h: h as u32, pixels });
+        self.insert(url, Texture::new(w as u32, h as u32, pixels));
         self.decode_ok = self.decode_ok.saturating_add(1);
         true
     }

@@ -12,7 +12,8 @@ use crate::font::{
     draw_text_shadow_weight, draw_text_weight, line_height_px, text_width_px, WEIGHT_BOLD,
     WEIGHT_MEDIUM, WEIGHT_REGULAR, WEIGHT_SEMIBOLD,
 };
-use crate::image::{cover, Crop, ImageStore, Texture};
+use crate::gpu_ui;
+use crate::image::{cover, crop_of, Crop, ImageStore, Texture};
 use crate::models::{MediaType, MetaItem};
 use crate::panel::{Panel, Tab};
 use crate::people::Focus;
@@ -119,6 +120,9 @@ fn row_inset(dy: usize, h: usize, r: usize) -> usize {
 
 pub fn fill_rect(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: u32) {
     let (x, y, w, h) = zr(x, y, w, h);
+    if gpu_ui::on() {
+        return gpu_ui::fill(x, y, w, h, 0, color, 1.0);
+    }
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 {
         return;
     }
@@ -136,6 +140,9 @@ pub fn fill_rect(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: 
 
 fn fill_rect_alpha(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: u32, alpha: u8) {
     let (x, y, w, h) = zr(x, y, w, h);
+    if gpu_ui::on() {
+        return gpu_ui::fill(x, y, w, h, 0, color, alpha as f32 / 255.0);
+    }
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 || alpha == 0 {
         return;
     }
@@ -154,6 +161,9 @@ fn fill_rect_alpha(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color
 pub fn fill_rounded(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, r_in: usize, color: u32) {
     let (x, y, w, h) = zr(x, y, w, h);
     let r_in = zp(r_in);
+    if gpu_ui::on() {
+        return gpu_ui::fill(x, y, w, h, r_in, color, 1.0);
+    }
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 {
         return;
     }
@@ -186,6 +196,9 @@ fn fill_rounded_alpha(
 ) {
     let (x, y, w, h) = zr(x, y, w, h);
     let r_in = zp(r_in);
+    if gpu_ui::on() {
+        return gpu_ui::fill(x, y, w, h, r_in, color, alpha as f32 / 255.0);
+    }
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 || alpha == 0 {
         return;
     }
@@ -218,6 +231,9 @@ fn stroke_rounded(
 ) {
     let (x, y, w, h) = zr(x, y, w, h);
     let (r_in, t) = (zp(r_in), zp(t));
+    if gpu_ui::on() {
+        return gpu_ui::stroke(x, y, w, h, r_in, t, color);
+    }
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 || t == 0 {
         return;
     }
@@ -267,6 +283,18 @@ fn fill_round_gradient(
 ) {
     let (x, y, w, h) = zr(x, y, w, h);
     let r_in = zp(r_in);
+    if gpu_ui::on() {
+        if !diagonal {
+            return gpu_ui::fill_down(x, y, w, h, r_in, c0, c1);
+        }
+        let mut key = 2166136261u32;
+        for v in [c0, c1, w as u32, h as u32] {
+            key = (key ^ v).wrapping_mul(16777619);
+            key ^= key >> 15;
+        }
+        let (fw, fh) = (w as f32, h as f32);
+        return gpu_ui::made(key, 128, 128, [x as f32, y as f32, fw, fh], r_in, &|u, v| blend(c0, c1, ((u * fw + v * fh) * 255.0 / (fw + fh)) as u8));
+    }
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 {
         return;
     }
@@ -304,6 +332,9 @@ fn fade_vertical(
     a_end: u8,
 ) {
     let (x, y, w, h) = zr(x, y, w, h);
+    if gpu_ui::on() {
+        return gpu_ui::fade([x as f32, y as f32, w as f32, h as f32], color, a_start as f32, a_end as f32, false);
+    }
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 {
         return;
     }
@@ -335,6 +366,9 @@ fn fade_horizontal(
     a_end: u8,
 ) {
     let (x, y, w, h) = zr(x, y, w, h);
+    if gpu_ui::on() {
+        return gpu_ui::fade([x as f32, y as f32, w as f32, h as f32], color, a_start as f32, a_end as f32, true);
+    }
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 {
         return;
     }
@@ -356,6 +390,9 @@ fn fade_horizontal(
 
 fn fill_circle(fb: &mut [u32], cx: usize, cy: usize, r: usize, color: u32) {
     let (cx, cy, r) = (zp(cx), zp(cy), zp(r));
+    if gpu_ui::on() {
+        return gpu_ui::dot(cx as f32, cy as f32, r as f32, color);
+    }
     if r == 0 {
         return;
     }
@@ -380,6 +417,9 @@ fn fill_circle(fb: &mut [u32], cx: usize, cy: usize, r: usize, color: u32) {
 
 fn stroke_circle(fb: &mut [u32], cx: usize, cy: usize, r: usize, t: usize, color: u32) {
     let (cx, cy, r, t) = (zp(cx), zp(cy), zp(r), zp(t));
+    if gpu_ui::on() {
+        return gpu_ui::stroke(cx.wrapping_sub(r), cy.wrapping_sub(r), r * 2, r * 2, r, t, color);
+    }
     if r == 0 || t == 0 {
         return;
     }
@@ -422,6 +462,24 @@ fn fill_triangle(
     color: u32,
 ) {
     let (ax, ay, bx, by, cx, cy) = (zi(ax), zi(ay), zi(bx), zi(by), zi(cx), zi(cy));
+    if gpu_ui::on() {
+        let (mx, my) = ((ax.min(bx).min(cx) + ax.max(bx).max(cx)) / 2, (ay.min(by).min(cy) + ay.max(by).max(cy)) / 2);
+        let ext = (ax.max(bx).max(cx) - mx).max(ay.max(by).max(cy) - my) as usize + 2;
+        let side = if (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) > 0 { 1.0 } else { -1.0 };
+        // Corners are the middle of a pixel, and the pixels on an edge belong to it.
+        let at = |px: i32, py: i32| ((px - mx) as f32 + 0.5, (py - my) as f32 + 0.5);
+        let c = [at(ax, ay), at(bx, by), at(cx, cy)];
+        return gpu_ui::mask(mx, my, ext, color | 0xFF00_0000, &|x, y| {
+            let mut far = f32::MIN;
+            for i in 0..3 {
+                let (p, q) = (c[i], c[(i + 1) % 3]);
+                let (ex, ey) = (q.0 - p.0, q.1 - p.1);
+                let len = sqrt_f32(ex * ex + ey * ey).max(0.001);
+                far = far.max(side * (ey * (x - p.0) - ex * (y - p.1)) / len);
+            }
+            far - 0.5
+        });
+    }
     let minx = ax.min(bx).min(cx).max(0);
     let maxx = ax.max(bx).max(cx).min(WIDTH as i32 - 1);
     let miny = ay.min(by).min(cy).max(0);
@@ -456,6 +514,10 @@ fn line_thick(
     color: u32,
 ) {
     let (x0, y0, x1, y1, radius) = (zi(x0), zi(y0), zi(x1), zi(y1), zi(radius));
+    if gpu_ui::on() {
+        let mid = |v: i32| v as f32 + 0.5;
+        return gpu_ui::line(mid(x0), mid(y0), mid(x1), mid(y1), radius as f32 + 0.5, color);
+    }
     let r2 = radius * radius;
     let minx = x0.min(x1) - radius;
     let maxx = x0.max(x1) + radius;
@@ -818,6 +880,10 @@ fn blit_cover(
     let x1 = (x + w).min(WIDTH);
     let y1 = (y + h).min(HEIGHT);
     let dim = (dim_pct as u32).min(100);
+    if gpu_ui::on() {
+        let uv = [off_x, off_y, off_x + crop_w, off_y + crop_h];
+        return gpu_ui::image(tex, [x as f32, y as f32, fw, fh], uv, r, (100 - dim) as f32 / 100.0);
+    }
     for row in y0..y1 {
         let dy = row - y;
         let ins = row_inset(dy, h, r);
@@ -1088,6 +1154,9 @@ fn blend_stops_h(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: 
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 || stops.is_empty() {
         return;
     }
+    if gpu_ui::on() {
+        return fade_stops(x, y, w, h, color, stops, true);
+    }
     let x0 = x.min(WIDTH);
     let x1 = x.saturating_add(w).min(WIDTH);
     let y0 = y.min(HEIGHT);
@@ -1109,6 +1178,9 @@ fn blend_stops_v(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: 
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 || stops.is_empty() {
         return;
     }
+    if gpu_ui::on() {
+        return fade_stops(x, y, w, h, color, stops, false);
+    }
     let x0 = x.min(WIDTH);
     let x1 = x.saturating_add(w).min(WIDTH);
     let y0 = y.min(HEIGHT);
@@ -1123,6 +1195,16 @@ fn blend_stops_v(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: 
         for col in x0..x1 {
             fb[base + col] = blend(fb[base + col], color, a);
         }
+    }
+}
+
+/// The two above for a recording: one piece for every two stops.
+fn fade_stops(x: usize, y: usize, w: usize, h: usize, color: u32, stops: &[(f32, u8)], right: bool) {
+    let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
+    for s in stops.windows(2) {
+        let ((t0, a0), (t1, a1)) = (s[0], s[1]);
+        let rect = if right { [x + w * t0, y, w * (t1 - t0), h] } else { [x, y + h * t0, w, h * (t1 - t0)] };
+        gpu_ui::fade(rect, color, a0 as f32, a1 as f32, right);
     }
 }
 
@@ -1318,6 +1400,9 @@ fn blit_contain(
     let dh = (th * scale).max(1.0);
     let ox = if center_x { x as f32 + (w as f32 - dw) * 0.5 } else { x as f32 };
     let oy = if center_y { y as f32 + (h as f32 - dh) * 0.5 } else { y as f32 };
+    if gpu_ui::on() {
+        return gpu_ui::image(tex, [ox, oy, dw, dh], [0.0, 0.0, tw, th], 0, 1.0);
+    }
     let x0 = (ox as isize).max(0) as usize;
     let y0 = (oy as isize).max(0) as usize;
     let x1 = ((ox + dw) as usize).min(WIDTH).min(x.saturating_add(w).min(WIDTH));
@@ -1391,6 +1476,9 @@ fn blit_icon_tinted(fb: &mut [u32], tex: &Texture, x: usize, y: usize, w: usize,
     let dh = (th * scale).max(1.0);
     let ox = x as f32 + (w as f32 - dw) * 0.5;
     let oy = y as f32 + (h as f32 - dh) * 0.5;
+    if gpu_ui::on() {
+        return gpu_ui::icon(tex, [ox, oy, dw, dh], color);
+    }
     let x0 = (ox as isize).max(0) as usize;
     let y0 = (oy as isize).max(0) as usize;
     let x1 = ((ox + dw) as usize).min(WIDTH).min(x.saturating_add(w).min(WIDTH));
@@ -1463,9 +1551,21 @@ fn paste(fb: &mut [u32], px: &[u32], solid: bool, x: usize, y: usize, w: usize, 
     }
 }
 
+/// The GPU cuts and sizes by itself. x to r are screen pixels.
+fn gpu_cover(tex: &Texture, x: usize, y: usize, w: usize, h: usize, r: usize, crop: Crop) {
+    if tex.w == 0 || tex.h == 0 || w == 0 || h == 0 {
+        return;
+    }
+    let (ox, oy, cw, ch) = crop_of(tex, w, h, crop);
+    gpu_ui::image(tex, [x as f32, y as f32, w as f32, h as f32], [ox, oy, ox + cw, oy + ch], r.min(w / 2).min(h / 2), 1.0);
+}
+
 /// A backdrop (ContentScale.Crop), made for this one time. Cards use `card_art`.
 fn blit_cover_align(fb: &mut [u32], tex: &Texture, x: usize, y: usize, w: usize, h: usize, top_end: bool) {
     let (x, y, w, h) = zr(x, y, w, h);
+    if gpu_ui::on() {
+        return gpu_cover(tex, x, y, w, h, 0, if top_end { Crop::TopEnd } else { Crop::Center });
+    }
     let (px, solid) = cover(tex, w, h, if top_end { Crop::TopEnd } else { Crop::Center });
     paste(fb, &px, solid, x, y, w, h, 0);
 }
@@ -1473,6 +1573,15 @@ fn blit_cover_align(fb: &mut [u32], tex: &Texture, x: usize, y: usize, w: usize,
 /// The picture of a card. False when it is not there (yet).
 fn card_art(fb: &mut [u32], images: &mut ImageStore, key: &str, x: usize, y: usize, w: usize, h: usize, r: usize) -> bool {
     let (x, y, w, h) = zr(x, y, w, h);
+    if gpu_ui::on() {
+        return match images.get(key) {
+            Some(tex) => {
+                gpu_cover(tex, x, y, w, h, zp(r), Crop::Center);
+                true
+            }
+            None => false,
+        };
+    }
     match images.fit(key, w, h, Crop::Center) {
         Some(f) => {
             paste(fb, &f.px, f.solid, x, y, w, h, zp(r));
@@ -1776,7 +1885,7 @@ fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pale
     images.ensure(bg_url);
     let there = images.is_cached(bg_url);
     let key = format!("home|{}|{}|{:x}|{}|{}", if there { bg_url } else { hero.id.as_str() }, there, p.background, state.oled_true_black, zoom());
-    if images.scene_key == key && images.scene.len() == WIDTH * HEIGHT {
+    if !gpu_ui::on() && images.scene_key == key && images.scene.len() == WIDTH * HEIGHT {
         fb[..WIDTH * HEIGHT].copy_from_slice(&images.scene);
         images.mark_used(bg_url);
     } else {
@@ -1807,9 +1916,11 @@ fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pale
         );
         // Below hero: root background.
         fill_rect(fb, 0, home_hero_h(), lw(), lh() - home_hero_h(), p.background);
-        images.scene.clear();
-        images.scene.extend_from_slice(&fb[..WIDTH * HEIGHT]);
-        images.scene_key = key;
+        if !gpu_ui::on() {
+            images.scene.clear();
+            images.scene.extend_from_slice(&fb[..WIDTH * HEIGHT]);
+            images.scene_key = key;
+        }
     }
 
     // HeroTitleBlock: BottomStart padding start 52dp, bottom rowsViewport + 16dp, width 42%.
@@ -2079,6 +2190,9 @@ fn prepare_home(state: &AppState, images: &mut ImageStore) {
 
 fn background_fill(fb: &mut [u32], state: &AppState, p: &Palette) {
     let bg = if state.oled_true_black { C_BLACK } else { p.background };
+    if gpu_ui::on() {
+        return gpu_ui::fill(0, 0, WIDTH, HEIGHT, 0, bg, 1.0);
+    }
     for px in fb.iter_mut() {
         *px = bg;
     }
@@ -2609,7 +2723,12 @@ fn draw_source_chips(fb: &mut [u32], state: &AppState, x: usize, y: usize, w: us
     // Whatever runs past the edge is painted over with what was there before.
     let edge = x + w;
     let (edge_px, rows) = (zp(edge).min(WIDTH), zp(y)..zp(y + h + 2));
-    let saved: Vec<Vec<u32>> = rows.clone().map(|r| fb[r * WIDTH + edge_px..(r + 1) * WIDTH].to_vec()).collect();
+    let saved: Vec<Vec<u32>> = if gpu_ui::on() {
+        gpu_ui::only(0, 0, edge_px, HEIGHT);
+        Vec::new()
+    } else {
+        rows.clone().map(|r| fb[r * WIDTH + edge_px..(r + 1) * WIDTH].to_vec()).collect()
+    };
     let mut cx = x;
     for (i, (name, status, cw)) in chips.iter().enumerate().skip(first) {
         if cx >= edge {
@@ -2640,6 +2759,9 @@ fn draw_source_chips(fb: &mut [u32], state: &AppState, x: usize, y: usize, w: us
     for (r, old) in rows.zip(saved.iter()) {
         fb[r * WIDTH + edge_px..(r + 1) * WIDTH].copy_from_slice(old);
     }
+    if gpu_ui::on() {
+        gpu_ui::all();
+    }
 }
 
 /// StreamsSkeletonList from Skeletons.kt: empty cards with a light moving over them.
@@ -2666,6 +2788,18 @@ fn draw_stream_skeletons(fb: &mut [u32], x: usize, top: usize, w: usize, bottom:
         let band = dp(160.0) as i32;
         let head = (ms % 1200) as i32 * (w as i32 + 2 * band) / 1200 - band;
         for (rx, ry, rw, rh, _) in bars {
+            if gpu_ui::on() {
+                // Up to the head and down again, as far as it is on this bar.
+                let mid = x as i32 + head;
+                for (from, to) in [(mid - band, mid), (mid, mid + band)] {
+                    let (l, r) = (from.max(rx as i32), to.min((rx + rw) as i32));
+                    if l < r {
+                        let a = |c: i32| (band - (c - mid).abs()) as f32 * 26.0 / band as f32;
+                        gpu_ui::fade([l as f32, (ry + 2) as f32, (r - l) as f32, (rh - 4) as f32], C_WHITE, a(l), a(r), true);
+                    }
+                }
+                continue;
+            }
             for col in rx..rx + rw {
                 let d = ((col - x) as i32 - head).abs();
                 if d < band {
@@ -2692,7 +2826,7 @@ fn draw_streams(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
         images.ensure(bg_url);
     }
     let key = format!("{}|{}|{:x}", bg_url, images.is_cached(bg_url), p.background);
-    if images.scene_key == key && images.scene.len() == WIDTH * HEIGHT {
+    if !gpu_ui::on() && images.scene_key == key && images.scene.len() == WIDTH * HEIGHT {
         fb[..WIDTH * HEIGHT].copy_from_slice(&images.scene);
     } else {
         background_fill(fb, state, p);
@@ -2712,8 +2846,10 @@ fn draw_streams(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
             p.background & 0x00FF_FFFF,
             &[(0.0, 255), (0.15, 216), (0.30, 102), (0.50, 38), (0.70, 102), (0.85, 216), (1.0, 255)],
         );
-        images.scene = fb[..WIDTH * HEIGHT].to_vec();
-        images.scene_key = key;
+        if !gpu_ui::on() {
+            images.scene = fb[..WIDTH * HEIGHT].to_vec();
+            images.scene_key = key;
+        }
     }
 
     // LeftContentSection: weight 0.4 = 768px, padding start 48dp, end 24dp; Column fillMaxWidth(0.8f).
@@ -2858,6 +2994,10 @@ fn draw_detail_hero(fb: &mut [u32], state: &AppState, images: &mut ImageStore, m
     let bg_url = if !meta.background.is_empty() { meta.background.as_str() } else { meta.poster.as_str() };
     let now = state.anim;
     let mut fx = core::mem::take(&mut images.hero);
+    if fx.gpu != gpu_ui::on() {
+        fx = Default::default();
+        fx.gpu = gpu_ui::on();
+    }
     // Another title starts in place; only later changes move.
     let jump = now == 0 || fx.idx != Some(state.detail_meta_idx);
     fx.idx = Some(state.detail_meta_idx);
@@ -2865,16 +3005,29 @@ fn draw_detail_hero(fb: &mut [u32], state: &AppState, images: &mut ImageStore, m
     let ready = images.get(bg_url).is_some();
     let key = format!("{} {} {:x} {}", ready, state.detail_meta_idx, p.background, bg_url);
     // While the next picture loads, the old one stays.
-    if jump || (fx.key != key && (ready || images.has_failed(bg_url) || bg_url.is_empty())) {
+    // A recording is made again each time: the GPU may have dropped the picture meanwhile.
+    let same = fx.gpu && !jump && fx.key == key;
+    if jump || same || (fx.key != key && (ready || images.has_failed(bg_url) || bg_url.is_empty())) {
+        let mark = if fx.gpu { gpu_ui::mark() } else { 0 };
         hero_media_image(fb, images, bg_url, &meta.id, 0, 0, lw(), lh());
         let bg_rgb = p.background & 0x00FF_FFFF;
         blend_stops_h(fb, 0, 0, lw(), lh(), bg_rgb, &[(0.0, 235), (0.28, 200), (0.52, 90), (0.80, 12), (1.0, 0)]);
         blend_stops_v(fb, 0, lh() / 3, lw(), lh() - lh() / 3, bg_rgb, &[(0.0, 0), (0.45, 130), (0.78, 225), (1.0, 255)]);
         fill_rect(fb, 0, lh() - 2, lw(), 2, p.background);
-        fx.set_scene(&key, &fb[..WIDTH * HEIGHT], now, jump);
+        if same {
+            fx.scene_quads = gpu_ui::take(mark);
+        } else if fx.gpu {
+            fx.set_scene_quads(&key, gpu_ui::take(mark), now, jump);
+        } else {
+            fx.set_scene(&key, &fb[..WIDTH * HEIGHT], now, jump);
+        }
     }
-    fx.backdrop(now);
-    fb[..WIDTH * HEIGHT].copy_from_slice(&fx.base);
+    if fx.gpu {
+        fx.backdrop_quads(now);
+    } else {
+        fx.backdrop(now);
+        fb[..WIDTH * HEIGHT].copy_from_slice(&fx.base);
+    }
 
     // HeroContentSection: full height 540dp, Column bottom aligned padding start/end 48dp bottom 16dp.
     let x0 = dp(48.0);
@@ -3344,23 +3497,33 @@ pub fn person_text_is_long(text: &str, percent: usize) -> bool {
 
 /// The accent colour from the left edge. So faint a change of colour shows as stripes, so the
 /// steps are mixed; at the bottom it makes room for the button hints.
-fn person_glow(fb: &mut [u32], p: &Palette) {
+fn person_glow(fb: &mut [u32], state: &AppState, p: &Palette) {
     const STOPS: [(f32, u8); 5] = [(0.0, 255), (0.2, 178), (0.467, 100), (0.75, 39), (1.0, 0)];
     const MIX: [[u32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
     let wide = WIDTH * 6 / 10;
     let part = |v: u32, at: u32| (v >> at) & 255;
     // How much each colour goes up, in 1/65536.
     let across: Vec<u32> = (0..wide).map(|x| sample_stops(&STOPS, x as f32 / wide as f32) as u32 * 66).collect();
-    for y in 0..HEIGHT {
+    let colour = |from: u32, x: usize, y: usize| {
         let down = ((HEIGHT - y) as u32 * 256 / 200).min(256);
+        let a = (across[x] * down) >> 8;
+        let mix = MIX[y & 3][x & 3] * 4096;
+        let up = |at: u32| ((part(from, at) * (65_025 - a) + part(p.secondary, at) * a + mix) / 65_025).min(255) << at;
+        0xFF00_0000 | up(16) | up(8) | up(0)
+    };
+    if gpu_ui::on() {
+        let bg = if state.oled_true_black { C_BLACK } else { p.background };
+        let mut key = 2166136261u32;
+        for v in [bg, p.secondary, 0x0A08] {
+            key = (key ^ v).wrapping_mul(16777619);
+            key ^= key >> 15;
+        }
+        let at = |v: f32, n: usize| ((v * n as f32) as usize).min(n - 1);
+        return gpu_ui::made(key, wide, HEIGHT, [0.0, 0.0, wide as f32, HEIGHT as f32], 0, &|u, v| colour(bg, at(u, wide), at(v, HEIGHT)));
+    }
+    for y in 0..HEIGHT {
         for (x, px) in fb[y * WIDTH..y * WIDTH + wide].iter_mut().enumerate() {
-            let a = (across[x] * down) >> 8;
-            let mix = MIX[y & 3][x & 3] * 4096;
-            let up = |at: u32| {
-                let (from, to) = (part(*px, at), part(p.secondary, at));
-                ((from * (65_025 - a) + to * a + mix) / 65_025).min(255) << at
-            };
-            *px = 0xFF00_0000 | up(16) | up(8) | up(0);
+            *px = colour(*px, x, y);
         }
     }
 }
@@ -3372,7 +3535,7 @@ fn draw_person(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
         Some(page) => page,
         None => return,
     };
-    person_glow(fb, p);
+    person_glow(fb, state, p);
     let s = person_space(zoom());
     let (x0, y0) = (dp(48.0), PERSON_TOP);
     let r = dp(12.0);
@@ -3768,8 +3931,14 @@ fn draw_update_banner(fb: &mut [u32], state: &AppState, images: &ImageStore, p: 
     let left = 1.0 - state.update_open as f32 / 1000.0;
     let h_px = zp(h);
     let open = (h_px as f32 * (1.0 - left * left * left)) as usize;
-    let under = fb[..WIDTH * h_px].to_vec();
-    fb.copy_within(0..WIDTH * (HEIGHT - open), WIDTH * open);
+    let mut under = Vec::new();
+    if gpu_ui::on() {
+        gpu_ui::move_down(open);
+        gpu_ui::only(0, 0, WIDTH, open);
+    } else {
+        under = fb[..WIDTH * h_px].to_vec();
+        fb.copy_within(0..WIDTH * (HEIGHT - open), WIDTH * open);
+    }
     fill_rect(fb, 0, 0, lw(), h, p.background_elevated);
     fill_rect(fb, 0, h - dp(1.0), lw(), dp(1.0), p.divider);
     let pad = dp(32.0);
@@ -3809,7 +3978,9 @@ fn draw_update_banner(fb: &mut [u32], state: &AppState, images: &ImageStore, p: 
         stroke_rounded(fb, bx - dp(4.0), by - dp(4.0), bw + dp(8.0), bh + dp(8.0), bh / 2 + dp(4.0), dp(2.0), p.focus_ring);
     }
     text_center(fb, bx + bw / 2, by + dp(10.0), label, FS_LABEL_L, p.on_secondary, WEIGHT_SEMIBOLD);
-    if open < h_px {
+    if gpu_ui::on() {
+        gpu_ui::all();
+    } else if open < h_px {
         fb[WIDTH * open..WIDTH * h_px].copy_from_slice(&under[..WIDTH * (h_px - open)]);
     }
 }
@@ -4256,23 +4427,30 @@ fn auth_gradient(fb: &mut [u32]) {
     ];
     let (dx, dy) = (0.848_048f32, 0.529_919f32); // sin 122, -cos 122
     let half = (WIDTH as f32 * dx + HEIGHT as f32 * dy) / 2.0;
+    let colour = |t: f32| {
+        for w in STOPS.windows(2) {
+            if t < w[1].0 {
+                let k = ((t - w[0].0) / (w[1].0 - w[0].0)).clamp(0.0, 1.0);
+                let mix = |s: u32| {
+                    let (a, b) = ((w[0].1 >> s & 255) as f32, (w[1].1 >> s & 255) as f32);
+                    ((a + (b - a) * k + 0.5) as u32) << s
+                };
+                return 0xFF00_0000 | mix(16) | mix(8) | mix(0);
+            }
+        }
+        0xFF00_0000
+    };
+    if gpu_ui::on() {
+        let (w, h) = (WIDTH as f32, HEIGHT as f32);
+        return gpu_ui::made(0x0A07, WIDTH / 2, HEIGHT / 2, [0.0, 0.0, w, h], 0, &|u, v| {
+            colour((((v - 0.5) * h) * dy + ((u - 0.5) * w) * dx + half) / (2.0 * half))
+        });
+    }
     for y in 0..HEIGHT {
         let row = &mut fb[y * WIDTH..(y + 1) * WIDTH];
         let base = (y as f32 - HEIGHT as f32 / 2.0) * dy - WIDTH as f32 / 2.0 * dx + half;
         for (x, px) in row.iter_mut().enumerate() {
-            let t = (base + x as f32 * dx) / (2.0 * half);
-            *px = 0xFF00_0000;
-            for w in STOPS.windows(2) {
-                if t < w[1].0 {
-                    let k = ((t - w[0].0) / (w[1].0 - w[0].0)).clamp(0.0, 1.0);
-                    let mix = |s: u32| {
-                        let (a, b) = ((w[0].1 >> s & 255) as f32, (w[1].1 >> s & 255) as f32);
-                        ((a + (b - a) * k + 0.5) as u32) << s
-                    };
-                    *px |= mix(16) | mix(8) | mix(0);
-                    break;
-                }
-            }
+            *px = colour((base + x as f32 * dx) / (2.0 * half));
         }
     }
 }
@@ -4573,6 +4751,12 @@ pub fn draw_spinner(fb: &mut [u32], cx: usize, cy: usize, size: usize, ms: u32, 
         let (nc, ns) = (c * 0.999_847_7 - s * 0.017_452_406, s * 0.999_847_7 + c * 0.017_452_406);
         c = nc;
         s = ns;
+    }
+    if gpu_ui::on() {
+        for (dx, dy) in dots {
+            gpu_ui::dot((cx - half) as f32 + dx, (cy - half) as f32 + dy, stroke, color);
+        }
+        return;
     }
     for y in 0..size {
         for x in 0..size {
@@ -5003,6 +5187,9 @@ fn rbox_dist(x: f32, y: f32, hw: f32, hh: f32, r: f32) -> f32 {
 /// Fill a signed-distance shape centred on (cx, cy) with one pixel of edge smoothing.
 /// Works on opaque screens and on the transparent player overlay.
 fn fill_shape(fb: &mut [u32], cx: usize, cy: usize, ext: usize, color: u32, dist: impl Fn(f32, f32) -> f32) {
+    if gpu_ui::on() {
+        return gpu_ui::mask(cx as i32, cy as i32, ext, color, &dist);
+    }
     if fb.len() < WIDTH * HEIGHT {
         return;
     }

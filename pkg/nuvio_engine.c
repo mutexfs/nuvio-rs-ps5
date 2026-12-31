@@ -243,10 +243,15 @@ void nuvio_gfx_present_ui(const uint32_t *argb_1080p, int w, int h) {
     evo_agc_runtime_present();
 }
 
+/* nuvio_ui_gpu.c */
+void nuvio_ui_shutdown(void);
+void nuvio_log_line(const char *msg) { elog(msg); }
+
 void nuvio_gfx_shutdown(void) {
     nuvio_player_close();
     if (g_gfx_ready) {
         evo_agc_runtime_wait_idle(500);
+        nuvio_ui_shutdown();
         evo_agc_runtime_shutdown();
         evo_direct_mem_shutdown();
         g_gfx_ready = 0;

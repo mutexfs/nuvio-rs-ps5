@@ -26,6 +26,9 @@ mod files;
 mod fs;
 #[path = "../../src/gfx.rs"]
 mod gfx;
+#[path = "../../src/gpu_ui.rs"]
+mod gpu_ui;
+mod gpu_soft;
 #[path = "../../src/image.rs"]
 mod image;
 #[path = "../../src/json.rs"]
@@ -154,7 +157,7 @@ fn person_page(fb: &mut Vec<u32>, images: &mut image::ImageStore) {
     let p = st.people.last_mut().unwrap();
     p.left = 3;
     p.today = "2026-12-30".into();
-    gfx::render_app(fb, &st, images);
+    gpu_soft::render_app(fb, &st, images);
     save_png("/work/previews/person_loading.png", fb);
     st.person_facts(Some(facts));
     assert_eq!(st.person().unwrap().born_line(), "Born: March 7, 1956 (age 70)  \u{2022}  United States");
@@ -179,7 +182,7 @@ fn person_page(fb: &mut Vec<u32>, images: &mut image::ImageStore) {
     }
     for (name, size) in [("small", 0), ("normal", 1), ("big", app::MENU_SIZES.len() - 1)] {
         st.menu_size = size;
-        gfx::render_app(fb, &st, images);
+        gpu_soft::render_app(fb, &st, images);
         save_png(&format!("/work/previews/person_{}.png", name), fb);
     }
     st.menu_size = AppState::new().menu_size;
@@ -189,7 +192,7 @@ fn person_page(fb: &mut Vec<u32>, images: &mut image::ImageStore) {
     assert_eq!(st.person().unwrap().focus, people::Focus::Bio);
     st.handle_key(Select);
     assert!(st.person().unwrap().open);
-    gfx::render_app(fb, &st, images);
+    gpu_soft::render_app(fb, &st, images);
     save_png("/work/previews/person_open.png", fb);
     st.handle_key(Back);
     st.handle_key(Down);
@@ -888,7 +891,7 @@ fn test_first_launch_and_progress() {
 
 fn test_images() {
     // A visible picture must survive newer ones coming in.
-    let tex = |n: u32| image::Texture { w: n, h: n, pixels: vec![0; (n * n) as usize] };
+    let tex = |n: u32| image::Texture::new(n, n, vec![0; (n * n) as usize]);
     let mut st = image::ImageStore::with_limits(3, 1 << 20);
     for u in ["a", "b", "c"] {
         st.insert(u, tex(4));
@@ -1285,7 +1288,7 @@ fn test_live_sources() {
     println!("PASS keyboard, addresses and Arabic");
 
     // Pictures at screen size.
-    let tex = |w: u32, h: u32, f: &dyn Fn(u32, u32) -> u32| image::Texture { w, h, pixels: (0..w * h).map(|i| f(i % w, i / w)).collect() };
+    let tex = |w: u32, h: u32, f: &dyn Fn(u32, u32) -> u32| image::Texture::new(w, h, (0..w * h).map(|i| f(i % w, i / w)).collect());
     let same = tex(40, 30, &|x, y| 0xFF00_0000 | x << 16 | y << 8 | 7);
     assert_eq!(image::cover(&same, 40, 30, image::Crop::Center), (same.pixels.clone(), true));
     let (small, solid) = image::cover(&tex(100, 50, &|x, _| if x < 50 { 0xFFFF_0000 } else { 0xFF00_00FF }), 20, 20, image::Crop::Center);
@@ -1724,10 +1727,10 @@ fn run_tests() {
 
     // 6. Bounded LRU image cache.
     let mut cache = ImageStore::with_limits(2, 1024 * 1024);
-    cache.insert("u1", Texture { w: 2, h: 2, pixels: vec![1; 4] });
-    cache.insert("u2", Texture { w: 2, h: 2, pixels: vec![2; 4] });
+    cache.insert("u1", Texture::new(2, 2, vec![1; 4]));
+    cache.insert("u2", Texture::new(2, 2, vec![2; 4]));
     cache.mark_used("u1");
-    cache.insert("u3", Texture { w: 2, h: 2, pixels: vec![3; 4] });
+    cache.insert("u3", Texture::new(2, 2, vec![3; 4]));
     assert_eq!(cache.len(), 2);
     assert!(cache.get("u2").is_none());
     assert!(cache.get("u1").is_some() && cache.get("u3").is_some());
@@ -1920,6 +1923,7 @@ fn run_tests() {
 }
 
 fn render_previews() {
+    use gpu_soft as gfx; // every screen is also drawn the GPU way and compared
     let mut state = prepare_state();
     let mut images = ImageStore::with_limits(96, 256 * 1024 * 1024);
     seed_images(&mut images, &state);
@@ -2420,7 +2424,7 @@ fn render_previews() {
     gfx::render_player_overlay(&mut fb, &seeking);
     save_png("/work/previews/player_seeking.png", &fb);
     // A picture over the bar: wide film, old shape, the one before, none yet, and at both ends.
-    let shape = |w: u32, h: u32| image::Texture { w, h, pixels: (0..w * h).map(|i| 0xFF00_0000 | ((i % w * 255 / w) << 16) | ((i / w * 255 / h) << 8) | 0x60).collect() };
+    let shape = |w: u32, h: u32| image::Texture::new(w, h, (0..w * h).map(|i| 0xFF00_0000 | ((i % w * 255 / w) << 16) | ((i / w * 255 / h) << 8) | 0x60).collect());
     for (name, (w, h), here, at) in [("wide", (480, 200), true, 0.62), ("old", (360, 270), true, 0.0), ("before", (480, 270), false, 1.0), ("none", (0, 0), false, 0.3)] {
         for zoom in [80, 100, 150] {
             gfx::set_zoom(zoom);
@@ -2591,5 +2595,6 @@ fn main() {
     track_names();
     track_panel();
     render_previews();
+    gpu_soft::test_pictures(prepare_state());
     println!("ALL PREVIEWS RENDERED");
 }

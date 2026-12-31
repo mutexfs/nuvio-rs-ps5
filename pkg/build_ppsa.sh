@@ -71,6 +71,7 @@ clang-18 "${TFLAGS[@]}" -std=c11 -c "${NATIVE}/stubs/malloc_shim.c" -o "${BUILD}
 clang-18 "${TFLAGS[@]}" -std=c11 -c /work/pkg/app_crt_c.c -o "${BUILD}/obj/app_crt.o"
 clang-18 "${TFLAGS[@]}" -std=c11 -c /work/pkg/evo_shims.c -o "${BUILD}/obj/evo_shims.o"
 clang-18 "${TFLAGS[@]}" -std=c11 -c /work/pkg/nuvio_engine.c -o "${BUILD}/obj/nuvio_engine.o"
+clang-18 "${TFLAGS[@]}" -std=c11 -Wall -c /work/pkg/nuvio_ui_gpu.c -o "${BUILD}/obj/nuvio_ui_gpu.o"
 clang-18 "${TFLAGS[@]}" -std=c11 -Wall -c /work/pkg/bs_packer.c -o "${BUILD}/obj/bs_packer.o"
 clang-18 "${TFLAGS[@]}" -std=c11 -fno-strict-aliasing -I/work/pkg -c /work/pkg/nuvio_font.c -o "${BUILD}/obj/nuvio_font.o"
 clang-18 "${TFLAGS[@]}" -std=c11 -fno-strict-aliasing -I/work/pkg -c /work/pkg/nuvio_image.c -o "${BUILD}/obj/nuvio_image.o"
@@ -153,6 +154,7 @@ for s in "${PRX_STUBS[@]}"; do STUB_ARGS+=(--stub "${s}"); done
   "${BUILD}/obj/nuvio_sfx.o" \
   "${WEBP_OBJS[@]}" \
   "${BUILD}/obj/nuvio_engine.o" \
+  "${BUILD}/obj/nuvio_ui_gpu.o" \
   "${BUILD}/obj/bs_packer.o" \
   "${EVO_OBJS[@]}" \
   --whole-archive "${LIB_RS}" --no-whole-archive \
