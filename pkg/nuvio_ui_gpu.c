@@ -41,6 +41,9 @@ _Static_assert(sizeof(ui_quad) == 128, "same as Quad in gpu_ui.rs");
 #define WHITE_BYTES  ((size_t)65536)
 #define PAGE_BYTES   ((size_t)PAGE_SIZE * PAGE_SIZE)
 #define TOTAL_BYTES  (PAGES * PAGE_BYTES + INDEX_BYTES + WHITE_BYTES + HEAP_BYTES)
+/* For the row of pictures in the player when the menus are not drawn here: no glyphs. */
+#define ROW_HEAP     ((size_t)22 * 1024 * 1024)
+#define ROW_BYTES    (INDEX_BYTES + WHITE_BYTES + ROW_HEAP)
 
 typedef struct {
     uint32_t id; /* 0: free */
@@ -55,6 +58,8 @@ static struct {
     int64_t   phys;
     uint16_t *indices;
     uint8_t  *heap;
+    size_t    heap_len;
+    int       small; /* only what the row needs */
     uint32_t  white[EVO_AGC_COMBINED_DESCRIPTOR_DWORDS];
     uint32_t  fonts[PAGES][EVO_AGC_COMBINED_DESCRIPTOR_DWORDS];
     picture   pics[MAX_PICTURES];
@@ -75,7 +80,8 @@ void nuvio_ui_shutdown(void) {
     memset(&g_ui, 0, sizeof(g_ui));
 }
 
-int nuvio_ui_init(void) {
+static int ui_init(int small) {
+    if (g_ui.mem && g_ui.small && !small) nuvio_ui_shutdown();
     if (g_ui.mem) return g_ui.w;
     if (!evo_agc_runtime_is_active()) return 0;
     int w = 0, h = 0;
@@ -85,15 +91,15 @@ int nuvio_ui_init(void) {
         elog("[ui] GPU menus: shader or screen size not usable");
         return 0;
     }
-    g_ui.mem = (uint8_t *)evo_direct_mem_map_gpu(TOTAL_BYTES, &g_ui.len, &g_ui.phys);
+    g_ui.mem = (uint8_t *)evo_direct_mem_map_gpu(small ? ROW_BYTES : TOTAL_BYTES, &g_ui.len, &g_ui.phys);
     if (!g_ui.mem) {
         elog("[ui] GPU menus: no memory");
         return 0;
     }
     uint8_t *at = g_ui.mem;
-    memset(at, 0, PAGES * PAGE_BYTES);
     int bad = 0;
-    for (uint32_t i = 0; i < PAGES; ++i, at += PAGE_BYTES) {
+    if (!small) memset(at, 0, PAGES * PAGE_BYTES);
+    for (uint32_t i = 0; i < PAGES && !small; ++i, at += PAGE_BYTES) {
         bad |= evo_agc_build_tsharp_r8(g_ui.fonts[i], gpu(at), PAGE_SIZE, PAGE_SIZE, PAGE_SIZE);
         evo_agc_build_ssharp(g_ui.fonts[i] + EVO_AGC_TSHARP_DWORDS, 1, 1);
     }
@@ -105,6 +111,9 @@ int nuvio_ui_init(void) {
     evo_agc_build_ssharp(g_ui.white + EVO_AGC_TSHARP_DWORDS, 1, 1);
     at += WHITE_BYTES;
     g_ui.heap = at;
+    g_ui.heap_len = small ? ROW_HEAP : HEAP_BYTES;
+    g_ui.small = small;
+    for (uint32_t i = 0; i < PAGES && small; ++i) memcpy(g_ui.fonts[i], g_ui.white, sizeof(g_ui.white));
     if (bad) {
         elog("[ui] GPU menus: descriptor refused");
         nuvio_ui_shutdown();
@@ -115,10 +124,12 @@ int nuvio_ui_init(void) {
     g_ui.w = w;
     g_ui.h = h;
     char buf[96];
-    snprintf(buf, sizeof(buf), "[ui] GPU menus: %dx%d, %d MB", w, h, (int)(g_ui.len >> 20));
+    snprintf(buf, sizeof(buf), "[ui] GPU %s: %dx%d, %d MB", small ? "row" : "menus", w, h, (int)(g_ui.len >> 20));
     elog(buf);
     return w;
 }
+
+int nuvio_ui_init(void) { return ui_init(0); }
 
 uint8_t *nuvio_ui_page(int page) {
     return g_ui.mem + (size_t)page * PAGE_BYTES;
@@ -134,11 +145,11 @@ static picture *find(uint32_t id) {
     return NULL;
 }
 
-/* First gap of the heap that holds len bytes, or HEAP_BYTES. */
+/* First gap of the heap that holds len bytes, or its length. */
 static size_t find_gap(size_t len) {
     size_t at = 0;
     for (;;) {
-        if (len > HEAP_BYTES || at > HEAP_BYTES - len) return HEAP_BYTES;
+        if (len > g_ui.heap_len || at > g_ui.heap_len - len) return g_ui.heap_len;
         size_t next = at;
         for (int i = 0; i < MAX_PICTURES; ++i) {
             const picture *p = &g_ui.pics[i];
@@ -175,7 +186,7 @@ int nuvio_ui_texture(uint32_t id, const uint32_t *argb, int w, int h, int white)
     const size_t bytes = pitch * (size_t)h;
     const size_t len = (bytes + HEAP_ALIGN - 1) & ~(HEAP_ALIGN - 1);
     size_t off;
-    while (!(p = find(0)) || (off = find_gap(len)) == HEAP_BYTES)
+    while (!(p = find(0)) || (off = find_gap(len)) == g_ui.heap_len)
         if (!drop_oldest()) return 0;
     uint8_t *dst = g_ui.heap + off;
     for (int y = 0; y < h; ++y) {
@@ -289,4 +300,31 @@ int nuvio_ui_present(const ui_quad *quads, int n) {
     g_ui.frame++;
     if (rc) elog("[ui] GPU menus: frame incomplete, going back to the CPU");
     return rc;
+}
+
+/* ---- On top of a film: the row of pictures while the bar is moved ---- */
+
+/* 1 when it can be drawn. */
+int nuvio_row_init(void) { return ui_init(1) > 0; }
+
+/* The film is over: gives back what only the row needed. The GPU is done, every frame waits for it. */
+void nuvio_row_end(void) { if (g_ui.small) nuvio_ui_shutdown(); }
+
+/* Adds boxes to the frame that is open. `last`: nothing more comes for this frame. */
+int nuvio_row_draw(const void *quads, int n, int last) {
+    int rc = -1;
+    if (g_ui.mem && n > 0) {
+        evo_agc_runtime_get_size(&g_ui.w, &g_ui.h);
+        evo_agc_runtime_set_scissor(0, 0, g_ui.w, g_ui.h);
+        rc = draw_quads((const ui_quad *)quads, n);
+        evo_agc_runtime_set_scissor(0, 0, g_ui.w, g_ui.h);
+    }
+    if (last) g_ui.frame++;
+    return rc;
+}
+
+/* Black behind everything, instead of the CPU filling the whole screen. */
+int nuvio_row_black(void) {
+    const ui_quad q = { .v = { 0, 0, 1920, 1080, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, .clip = { 0, 0, 1920, 1080 } };
+    return nuvio_row_draw(&q, 1, 0);
 }

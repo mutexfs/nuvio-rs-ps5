@@ -22,6 +22,7 @@ mod font;
 mod fs;
 mod gfx;
 mod gpu_ui;
+mod scrub;
 mod image;
 mod json;
 mod models;
@@ -96,6 +97,11 @@ extern "C" {
     fn nuvio_preview_stop();
     fn nuvio_preview_take(ms: i64, have: c_int, px: *mut u32, w: *mut c_int, h: *mut c_int, exact: *mut c_int) -> c_int;
     fn nuvio_preview_ahead(on: c_int);
+    fn nuvio_preview_row(ms: i64, step: i64);
+    fn nuvio_preview_find(ms: i64, off: *mut i64) -> c_int;
+    fn nuvio_player_row(quads: *const gpu_ui::Quad, back: c_int, n: c_int);
+    fn nuvio_row_init() -> c_int;
+    fn nuvio_ui_texture(id: u32, argb: *const u32, w: c_int, h: c_int, white: c_int) -> c_int;
     fn nuvio_player_frame_ready() -> c_int;
     fn nuvio_player_ended() -> c_int;
     fn nuvio_now_ms() -> i64;
@@ -2065,6 +2071,73 @@ impl Hold {
     }
 }
 
+/// Pictures for the row, from pkg/nuvio_preview.inc to the GPU.
+struct RowPictures {
+    px: Vec<u32>,
+}
+
+impl scrub::Pictures for RowPictures {
+    fn find(&mut self, ms: i64) -> scrub::Found {
+        let mut off = 0;
+        let id = unsafe { nuvio_preview_find(ms, &mut off) };
+        scrub::Found { id: id.max(0), off }
+    }
+
+    fn there(&mut self, id: i32) -> bool {
+        unsafe { nuvio_ui_texture(scrub::FILM | id as u32, core::ptr::null(), 0, 0, 0) != 0 }
+    }
+
+    fn load(&mut self, ms: i64) -> Option<(i32, u32, u32)> {
+        self.px.resize(480 * 270, 0);
+        let (mut w, mut h, mut exact) = (0, 0, 0);
+        unsafe {
+            let id = nuvio_preview_take(ms, 0, self.px.as_mut_ptr(), &mut w, &mut h, &mut exact);
+            if id <= 0 || w <= 0 || h <= 0 || nuvio_ui_texture(scrub::FILM | id as u32, self.px.as_ptr(), w, h, 0) == 0 {
+                return None;
+            }
+            Some((id, w as u32, h as u32))
+        }
+    }
+}
+
+/// How smooth the row was.
+#[derive(Default)]
+struct RowStats {
+    last: i64,
+    frames: u32,
+    late: u32,
+    longest: i64,
+    time: i64,
+    work: i64,
+    work_max: i64,
+}
+
+impl RowStats {
+    /// Refreshes of the screen since the last call.
+    fn frame(&mut self, now: i64) -> i64 {
+        let gap = if self.last > 0 { now - self.last } else { 17 };
+        self.last = now;
+        self.frames += 1;
+        self.time += gap;
+        // The first one also draws the controls.
+        if self.frames > 2 {
+            self.late += (gap > 25) as u32;
+            self.longest = self.longest.max(gap);
+        }
+        ((gap * 60 + 500) / 1000).max(1)
+    }
+
+    fn work(&mut self, ms: i64) {
+        self.work += ms;
+        self.work_max = self.work_max.max(ms);
+    }
+
+    fn log(&self, fd: c_int) {
+        let n = self.frames.max(1) as i64;
+        log_bytes(fd, format!("[row] {} pictures in {} ms, {} late, longest {} ms, work avg {} max {} ms", self.frames, self.time, self.late, self.longest, self.work / n, self.work_max).as_bytes());
+    }
+}
+
 const PLAYER_SEEKING: c_int = 2;
 const PLAYER_STALLED: c_int = 4;
 const OSD_MS: i64 = 5000;
@@ -2434,6 +2507,12 @@ unsafe fn run_playback_loop(
     let mut look_state: c_int = -1;
     let mut hold = Hold::new();
     let mut menu_hold = Hold::new();
+    let mut row = scrub::Row::new();
+    // -1: not tried yet, 0: not possible, 1: ready.
+    let mut row_ok: c_int = -1;
+    let mut row_pics = RowPictures { px: Vec::new() };
+    let mut row_stats = RowStats::default();
+    let mut row_from = 0i64;
 
     loop {
         let now = nuvio_now_ms();
@@ -2751,6 +2830,29 @@ unsafe fn run_playback_loop(
                 } else {
                     10
                 };
+                let long = dir.abs() == 2;
+                if ms > 0 && !row.on() && row_ok != 0 && dur_ms > 10_000 && nuvio_preview_find(0, &mut 0) >= 0 {
+                    if row_ok < 0 {
+                        row_ok = nuvio_row_init();
+                    }
+                    if row_ok > 0 {
+                        // Room for the next digits may have been taken by the menus.
+                        row.set_digits(gfx::row_digits(osd_fb, |i, px, w, h| {
+                            nuvio_ui_texture(scrub::Row::digit_texture(i), px.as_ptr(), w as c_int, h as c_int, 0);
+                        }));
+                        row_from = pos_ms;
+                        row.start(scrub.unwrap_or(pos_ms), dur_ms - 5000);
+                        row_stats = RowStats::default();
+                    }
+                }
+                if row.on() {
+                    if ms == 0 {
+                        row.tap(dir, if long { 60_000 } else { 10_000 });
+                    } else {
+                        let (step, tiles) = scrub::pace(ms, long, turbo);
+                        row.hold(dir, step, tiles);
+                    }
+                }
                 let mut to = (scrub.unwrap_or(pos_ms) + dir.signum() as i64 * sec * 1000).max(0);
                 if dur_ms > 0 {
                     to = to.min((dur_ms - 5000).max(0));
@@ -2759,6 +2861,14 @@ unsafe fn run_playback_loop(
                 scrub = Some(to);
                 scrub_at = now;
                 dirty = true;
+            }
+            if row.on() {
+                if dir == 0 {
+                    row.release();
+                }
+                if scrub.is_some() {
+                    scrub = Some(row.target());
+                }
             }
             if scrub.is_some() && (commit || (!scrub_waits && dir == 0 && now - scrub_at > 450)) {
                 let to = scrub.take().unwrap_or(0);
@@ -2771,8 +2881,30 @@ unsafe fn run_playback_loop(
             }
         }
 
-        // The picture of the place the bar is at.
-        match scrub.filter(|_| scrub_waits) {
+        // The row of pictures, or without it the picture of the place the bar is at.
+        if row.on() && (scrub.is_none() || nuvio_preview_find(0, &mut 0) < 0) {
+            row.stop();
+            row_stats.log(fd);
+            nuvio_preview_stop();
+            dirty = true;
+        }
+        if row.visible() {
+            let t = nuvio_now_ms();
+            row.tick(row_stats.frame(now));
+            if row.on() {
+                nuvio_preview_row(row.middle(), row.heading());
+            }
+            gfx::set_zoom(prefs.size);
+            row.draw(&gfx::row_place(), &mut row_pics);
+            let (back, quads) = row.quads();
+            nuvio_player_row(quads.as_ptr(), back as c_int, quads.len() as c_int);
+            row_stats.work(nuvio_now_ms() - t);
+            if !row.visible() {
+                nuvio_player_row(core::ptr::null(), 0, 0);
+                row_pics.px = Vec::new();
+            }
+        }
+        match scrub.filter(|_| scrub_waits && !row.on()) {
             Some(to) => {
                 if look_px.is_empty() {
                     look_px.resize(480 * 270, 0);
@@ -2850,7 +2982,7 @@ unsafe fn run_playback_loop(
         }
 
         let osd_on = bar.on(now, paused) || scrub.is_some() || chapter_menu.is_some() || waiting && now - wait_since > 250;
-        let shown_pos = scrub.unwrap_or(pos_ms);
+        let shown_pos = if row.on() { row_from } else { scrub.unwrap_or(pos_ms) };
         if osd_on && shown_pos / 1000 != shown_sec {
             shown_sec = shown_pos / 1000;
             dirty = true;
@@ -2868,6 +3000,10 @@ unsafe fn run_playback_loop(
                 shown_sec = -1;
             }
             dirty = true;
+        }
+        // The controls below the row stay as they are: drawing them takes longer than one refresh.
+        if row.on() && row.frames > 1 {
+            dirty = false;
         }
         let t_osd = nuvio_now_ms();
         if dirty {
@@ -2907,22 +3043,23 @@ unsafe fn run_playback_loop(
                     duration_text: dur_text.as_str(),
                     osd_visible: osd_on,
                     // The picture is where the subtitle would be.
-                    subtitle_text: if look_state >= 0 { "" } else { subtitle.as_str() },
+                    subtitle_text: if look_state >= 0 || row.on() { "" } else { subtitle.as_str() },
                     sub_style: &sub_style,
                     audio_label: audio_label.as_str(),
                     sub_label: sub_label.as_str(),
-                    spinner,
+                    spinner: spinner.filter(|_| !row.on()),
                     stuck: waiting && now - wait_since > STUCK_MS,
                     scrubbing: scrub.is_some(),
                     chapters: !chapters.is_empty(),
                     list_open: chapter_menu.is_some(),
                     preview: if look_state >= 0 { Some(gfx::Preview { picture: &look_pic, here: look_state > 0 }) } else { None },
+                    row: row.on(),
                 });
                 if let Some(s) = skip_part.filter(|_| skip_shown) {
                     let left = if osd_on { None } else { Some(skip_left as f32 / SKIP_SHOW_MS as f32) };
                     gfx::render_skip_button(osd_fb, extras::label(&s, &skips), left, !osd_on, &prefs.palette);
                 }
-                if sub_image && !waiting && look_state < 0 && chapter_menu.is_none() {
+                if sub_image && !waiting && look_state < 0 && !row.on() && chapter_menu.is_none() {
                     nuvio_player_subtitle_image_draw(osd_fb.as_mut_ptr(), gfx::WIDTH as c_int, gfx::HEIGHT as c_int, if osd_on { gfx::osd_top() as c_int } else { gfx::HEIGHT as c_int });
                 }
                 if let Some(at) = chapter_menu {
@@ -2965,8 +3102,12 @@ unsafe fn run_playback_loop(
             }
             break;
         }
-        ps5_io::usleep(if paused { 10_000 } else { 3_000 });
+        // With the row every turn ends with a refresh of the screen.
+        if !row.visible() || tr == 0 {
+            ps5_io::usleep(if paused { 10_000 } else { 3_000 });
+        }
     }
+    nuvio_player_row(core::ptr::null(), 0, 0);
 
     nuvio_player_state(&mut pos_ms, &mut dur_ms, &mut bytes);
     nuvio_player_close();

@@ -5684,6 +5684,8 @@ pub struct PlayerOsd<'a> {
     pub list_open: bool,
     /// The film at that place. None when there are no pictures of this film.
     pub preview: Option<Preview<'a>>,
+    /// The row of scrub.rs is drawn on top: it has the moving parts and the time.
+    pub row: bool,
 }
 
 /// A small picture over the bar.
@@ -5697,6 +5699,41 @@ pub struct Preview<'a> {
 
 /// Width of the picture over the bar.
 const PREVIEW_W: usize = 480;
+
+/// Where the row of scrub.rs goes; it is drawn over these controls.
+pub fn row_place() -> crate::scrub::Place {
+    let (w, h) = (lw() as f32, lh() as f32);
+    crate::scrub::Place { left: 84.0, right: w - 84.0, bar: h - 184.0, floor: h - 286.0 - 88.0, time: h - 286.0 - 74.0, width: w, height: h, zoom: zoom() as f32 / 100.0 }
+}
+
+/// The digits and the colon for the time in the row, larger than shown: white, with their shape in
+/// the alpha. `fb` is used to draw them and left empty.
+pub fn row_digits(fb: &mut [u32], mut put: impl FnMut(usize, &[u32], usize, usize)) -> [f32; 11] {
+    use crate::scrub::{DIGIT_H, DIGIT_PAD, DIGIT_PX, DIGIT_SCALE};
+    let old = zoom();
+    set_zoom(100);
+    let k = DIGIT_SCALE as f32;
+    let mut widths = [0.0; 11];
+    for (i, w) in widths.iter_mut().enumerate() {
+        let c = [if i == 10 { b':' } else { b'0' + i as u8 }];
+        let t = core::str::from_utf8(&c).unwrap_or("");
+        let wide = text_width_px(t, DIGIT_PX * k, WEIGHT_SEMIBOLD);
+        let (tw, th) = (wide + (2.0 * DIGIT_PAD * k) as usize, (DIGIT_H * k) as usize);
+        for y in 0..th {
+            fb[y * WIDTH..y * WIDTH + tw].fill(0);
+        }
+        draw_text_weight(fb, (DIGIT_PAD * k) as usize, 0, t, DIGIT_PX * k, C_WHITE, WEIGHT_SEMIBOLD);
+        let mut px = Vec::with_capacity(tw * th);
+        for y in 0..th {
+            px.extend(fb[y * WIDTH..y * WIDTH + tw].iter().map(|p| p | 0x00FF_FFFF));
+            fb[y * WIDTH..y * WIDTH + tw].fill(0);
+        }
+        put(i, &px, tw, th);
+        *w = wide as f32 / k;
+    }
+    set_zoom(old);
+    widths
+}
 
 fn draw_preview(fb: &mut [u32], p: &Preview, knob: usize, left: usize, right: usize, floor: usize) {
     let t = p.picture;
@@ -5902,13 +5939,15 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
         let mut frac = osd.progress;
         if frac < 0.0 { frac = 0.0; } else if frac > 1.0 { frac = 1.0; }
         let fill_w = (((right - left) as f32) * frac) as usize;
-        if fill_w > 8 {
+        if fill_w > 8 && !osd.row {
             ov_rounded(fb, left, bar_y, fill_w, 8, 4, 0xFFFF_FFFF);
         }
         let knob_x = left + fill_w;
         let kx = knob_x.saturating_sub(11).clamp(0, lw() - 22);
-        ov_rounded(fb, kx, bar_y - 7, 22, 22, 11, 0xFFFF_FFFF);
-        if osd.scrubbing {
+        if !osd.row {
+            ov_rounded(fb, kx, bar_y - 7, 22, 22, 11, 0xFFFF_FFFF);
+        }
+        if osd.scrubbing && !osd.row {
             // Target time in a bubble, above the title so that it never covers it.
             let tw = text_width_px(osd.position_text, 30.0, WEIGHT_SEMIBOLD);
             let bw = tw + 44;
@@ -5920,7 +5959,9 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
             draw_text_weight(fb, bx + 22, head - 64, osd.position_text, 30.0, 0xFF10_1012, WEIGHT_SEMIBOLD);
         }
         // Times
-        draw_text_shadow_weight(fb, left, bar_y + 20, osd.position_text, 28.0, C_WHITE, WEIGHT_MEDIUM, 1);
+        if !osd.row {
+            draw_text_shadow_weight(fb, left, bar_y + 20, osd.position_text, 28.0, C_WHITE, WEIGHT_MEDIUM, 1);
+        }
         let dur_w = text_width_px(osd.duration_text, 28.0, WEIGHT_MEDIUM);
         draw_text_shadow_weight(fb, right.saturating_sub(dur_w), bar_y + 20, osd.duration_text, 28.0, C_NEUTRAL_200, WEIGHT_MEDIUM, 1);
         // Track info. The technical line is in the log.

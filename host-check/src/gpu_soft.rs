@@ -55,7 +55,7 @@ extern "C" fn nuvio_ui_page_flush(_page: c_int, _y: c_int, _h: c_int) {}
 extern "C" fn nuvio_ui_skip() {}
 
 #[no_mangle]
-extern "C" fn nuvio_ui_texture(id: u32, argb: *const u32, w: c_int, h: c_int, white: c_int) -> c_int {
+pub extern "C" fn nuvio_ui_texture(id: u32, argb: *const u32, w: c_int, h: c_int, white: c_int) -> c_int {
     let s = soft();
     if s.pics.contains_key(&id) {
         return 1;
@@ -96,6 +96,30 @@ extern "C" fn nuvio_ui_present(quads: *const Quad, n: c_int) -> c_int {
     let quads = unsafe { std::slice::from_raw_parts(quads, n as usize) };
     s.screen.clear();
     s.screen.resize(SW * SH, [0.05, 0.05, 0.06]);
+    paint(quads);
+    0
+}
+
+/// Boxes on top of a finished picture, as the player does with the row.
+pub fn over(fb: &mut [u32], quads: &[Quad]) {
+    let s = soft();
+    s.screen.clear();
+    for i in 0..SW * SH {
+        let p = fb[i / SW / S * WIDTH + i % SW / S];
+        s.screen.push([16, 8, 0].map(|b| ((p >> b) & 255) as f32 / 255.0));
+    }
+    paint(quads);
+    for (i, p) in fb.iter_mut().enumerate() {
+        let (x, y) = (i % WIDTH, i / WIDTH);
+        *p = [16, 8, 0].iter().enumerate().fold(0xFF00_0000, |all, (c, b)| {
+            let v: f32 = (0..S * S).map(|k| s.screen[(y * S + k / S) * SW + x * S + k % S][c]).sum();
+            all | ((v / (S * S) as f32 * 255.0 + 0.5) as u32) << b
+        });
+    }
+}
+
+fn paint(quads: &[Quad]) {
+    let s = soft();
     let scale = S as f32;
     let px = 1.0 / scale;
     for q in quads {
@@ -156,7 +180,6 @@ extern "C" fn nuvio_ui_present(quads: *const Quad, n: c_int) -> c_int {
             }
         }
     }
-    0
 }
 
 /// Screens with real pictures, the spinner on top, and glyph pages that fill up.

@@ -329,6 +329,8 @@ void                      evo_agc_flush_color_target(void);
  * `upload` = "the buffer changed since last call"; when 0 the previous upload is
  * redrawn. Called via evo_gl_composite_bgra() so main.c stays backend-agnostic. */
 void evo_agc_composite_bgra(const uint32_t *fb, int w, int h, int upload);
+/* Nuvio RS: the next frame_begin leaves the buffer as it is; the caller draws over all of it. */
+void evo_agc_runtime_skip_clear(void);
 /* Nuvio RS: the same for a whole screen without transparency, enlarged with sharp edges.
  * -1 when it cannot: nothing is drawn then. */
 int evo_agc_composite_menu(const uint32_t *fb, int w, int h);

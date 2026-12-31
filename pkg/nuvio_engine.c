@@ -245,6 +245,10 @@ void nuvio_gfx_present_ui(const uint32_t *argb_1080p, int w, int h) {
 
 /* nuvio_ui_gpu.c */
 void nuvio_ui_shutdown(void);
+int  nuvio_row_draw(const void *quads, int n, int last);
+int  nuvio_row_black(void);
+void nuvio_player_row(const void *quads, int back, int n);
+void nuvio_row_end(void);
 void nuvio_log_line(const char *msg) { elog(msg); }
 
 void nuvio_gfx_shutdown(void) {
@@ -2004,6 +2008,8 @@ static int64_t pv_film_ms(void) { return g_video_clock_us / 1000; }
 
 void nuvio_player_close(void) {
     preview_end();
+    nuvio_player_row(NULL, 0, 0);
+    nuvio_row_end();
     g_last_valid = 0;
     g_session_abort = 1;
     g_http.abort_flag = 1;
@@ -2868,6 +2874,16 @@ static int picture_space(const pp_frame *f) {
     return f->color_space != AVCOL_SPC_UNSPECIFIED ? f->color_space : g_stream_color_space;
 }
 
+/* The row of pictures while the bar is moved: boxes for below and above the OSD. As long as it is
+ * set, the last picture is shown again for every refresh of the screen, so that the row glides. */
+static const uint8_t *g_row = NULL;
+static int g_row_back = 0, g_row_n = 0;
+void nuvio_player_row(const void *quads, int back, int n) {
+    g_row = (const uint8_t *)quads;
+    g_row_back = back;
+    g_row_n = quads ? n : 0;
+}
+
 /* Draws one picture with the OSD on top. */
 static int draw_picture(const pp_frame *frm, int trc, const uint32_t *osd_argb, int osd_w, int osd_h,
                         int show_osd, int osd_dirty) {
@@ -2878,6 +2894,12 @@ static int draw_picture(const pp_frame *frm, int trc, const uint32_t *osd_argb, 
 
     evo_agc_runtime_set_player_mode(1);
     evo_agc_runtime_set_pixel_aspect(g_pixel_aspect);
+    if (g_row_n > 0) {
+        /* The row covers it all, so the slow fill of 33 MB is not needed. */
+        evo_agc_runtime_skip_clear();
+        evo_agc_runtime_frame_begin();
+        nuvio_row_black();
+    }
     int brc = evo_agc_blit_yuv(
         frm->planes[0], frm->strides[0],
         semi ? frm->planes[1] : NULL, semi ? frm->strides[1] : 0,
@@ -2889,8 +2911,13 @@ static int draw_picture(const pp_frame *frm, int trc, const uint32_t *osd_argb, 
         (frm->pts_us != INT64_MIN) ? frm->pts_us : 0,
         frm->dovi);
     if (brc != 0) return brc;
+    if (g_row_n > 0) nuvio_row_draw(g_row, g_row_back, 0);
     if (show_osd && osd_argb && osd_w > 0 && osd_h > 0) {
         evo_agc_composite_bgra(g_osd_abgr, osd_w, osd_h, osd_dirty);
+        evo_agc_runtime_note_ui_drawn();
+    }
+    if (g_row_n > 0) {
+        nuvio_row_draw(g_row + (size_t)g_row_back * 128u, g_row_n - g_row_back, 1);
         evo_agc_runtime_note_ui_drawn();
     }
     evo_agc_runtime_frame_end();
@@ -2939,10 +2966,10 @@ int nuvio_player_present_tick(const uint32_t *osd_argb, int osd_w, int osd_h, in
     if (!have) {
         pthread_mutex_unlock(&g_frame_mtx);
         if (nuvio_player_ended()) return -1;
-        if (osd_pending && g_last_valid) {
+        if ((osd_pending || g_row_n > 0) && g_last_valid) {
             /* No new picture (paused, jumping or loading): keep the OSD moving. */
             int trc0 = picture_trc(&g_last_frame);
-            if (draw_picture(&g_last_frame, trc0, osd_argb, osd_w, osd_h, show_osd, 1) == 0) { osd_pending = 0; return 2; }
+            if (draw_picture(&g_last_frame, trc0, osd_argb, osd_w, osd_h, show_osd, osd_pending) == 0) { osd_pending = 0; return 2; }
         }
         usleep(2000);
         return 0;
@@ -3002,6 +3029,11 @@ int nuvio_player_present_tick(const uint32_t *osd_argb, int osd_w, int osd_h, in
         if (diff_us > 12000LL && diff_us < 3000000LL) {
             /* Video frame early: keep waiting (never run away at 2x speed!) */
             pthread_mutex_unlock(&g_frame_mtx);
+            if (g_row_n > 0 && g_last_valid &&
+                draw_picture(&g_last_frame, picture_trc(&g_last_frame), osd_argb, osd_w, osd_h, show_osd, osd_pending) == 0) {
+                osd_pending = 0;
+                return 2;
+            }
             usleep(2000);
             return 0;
         }

@@ -1802,6 +1802,9 @@ int evo_agc_runtime_is_active(void)
     return g_agc_dev.initialized;
 }
 
+static int s_skip_clear = 0;
+void evo_agc_runtime_skip_clear(void) { s_skip_clear = 1; }
+
 void evo_agc_runtime_frame_begin(void)
 {
     if (!g_agc_dev.initialized || g_agc_dev.frame_active)
@@ -1868,7 +1871,7 @@ void evo_agc_runtime_frame_begin(void)
         g_agc_dev.ui_dirty[g_agc_dev.active_backbuffer] = 0;
         g_agc_dev.video_pts[g_agc_dev.active_backbuffer] = INT64_MIN;
         uint32_t *backbuffer = (uint32_t *)g_agc_dev.scanout_buffers[g_agc_dev.active_backbuffer];
-        if (backbuffer) {
+        if (backbuffer && !s_skip_clear) {
             /* Streamed, not stored-then-flushed: this is the single biggest
              * CPU cost in the menus - 8.3 MB a frame at 1080p, 33 MB at 4K.
              * See evo_agc_runtime_stream_fill. */
@@ -1882,6 +1885,8 @@ void evo_agc_runtime_frame_begin(void)
                                         scanout_tiled_bytes());
         }
     }
+
+    s_skip_clear = 0;
 
     /* Open transient ring slot */
     /*

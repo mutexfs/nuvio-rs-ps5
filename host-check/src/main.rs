@@ -30,6 +30,9 @@ mod fs;
 mod gfx;
 #[path = "../../src/gpu_ui.rs"]
 mod gpu_ui;
+#[path = "../../src/scrub.rs"]
+mod scrub;
+mod row_test;
 mod gpu_soft;
 #[path = "../../src/image.rs"]
 mod image;
@@ -2423,6 +2426,7 @@ fn render_previews() {
         chapters: true,
         list_open: false,
         preview: None,
+        row: false,
     };
     gfx::render_player_overlay(&mut fb, &osd);
     save_png("/work/previews/player_osd.png", &fb);
@@ -2498,6 +2502,15 @@ fn render_previews() {
                 save_png(&format!("/work/previews/player_preview_{}.png", name), &fb);
             }
         }
+    }
+    row_test::motion();
+    for zoom in [100, 150] {
+        gfx::set_zoom(zoom);
+        row_test::pictures(&format!("{}", zoom), |fb, under| {
+            gfx::render_still_bg(fb, &mut images, &hero.background, &hero.id);
+            gpu_soft::over(fb, under);
+            gfx::render_player_overlay(fb, &gfx::PlayerOsd { scrubbing: true, row: true, subtitle_text: "", ..osd });
+        });
     }
     gfx::set_zoom(state.player_zoom());
     let mut ls = gfx::LoadingScreen::new(Some(hero));

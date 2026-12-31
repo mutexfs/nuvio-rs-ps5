@@ -693,7 +693,7 @@ static int pv_next(PvW *w, int64_t *ms) {
     }
     if (!g_pv.open || g_pv.step == 0) return PV_NONE;
     /* While moving, the places next to the bar would come too late. */
-    static const int fast[] = {3, 4, 6, 8, 10, 12, 14, 2}, still[] = {1, -1, 2, 3, -2, 4, 5, 6};
+    static const int fast[] = {3, 4, 6, 8, 10, 12, 14, 2}, still[] = {1, -1, 2, -2, 3, -3, 4, 5};
     for (int i = 0; i < 8; i++) {
         int64_t at = target + g_pv.step * (moving ? fast[i] : still[i]);
         if (at < 0 || (g_pv.dur > 0 && at > g_pv.dur - 3000) || pv_have(w, at, PV_CLOSE - 500)) continue;
@@ -842,6 +842,27 @@ void nuvio_preview_want(int64_t ms) {
         pthread_cond_broadcast(&g_pv.cv);
     }
     pthread_mutex_unlock(&g_pv.mtx);
+}
+
+/* The same for the row of pictures: `step` is from one to the next, the way it moves. */
+void nuvio_preview_row(int64_t ms, int64_t step) {
+    if (g_pv.off || ms < 0) return;
+    nuvio_preview_want(ms);
+    g_pv.step = step;
+}
+
+/* The number of the best picture for this place, 0 when none is near, -1 when there are none for
+ * this film. `off`: how far away it was taken, 0 for the right one. */
+int nuvio_preview_find(int64_t ms, int64_t *off) {
+    *off = 0;
+    if (g_pv.off) return -1;
+    pthread_mutex_lock(&g_pv.mtx);
+    PvPic *p = pv_find(ms);
+    if (!p && (p = pv_near(ms, PV_NEAR))) *off = pv_gap(ms, p->from);
+    int id = p ? p->id : 0;
+    if (p) p->use = ++g_pv.clock;
+    pthread_mutex_unlock(&g_pv.mtx);
+    return id;
 }
 
 /* The bar is not moved any more: the line belongs to the film again. */
