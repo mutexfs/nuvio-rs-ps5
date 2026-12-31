@@ -3740,7 +3740,7 @@ impl AppState {
                     0 => String::from("Off"),
                     n => format!("{} s", n),
                 }),
-                    row(Id::ResetNetwork, Action, "Reset to default", "6 connections, 32 MB, no wait", none()),
+                    row(Id::ResetNetwork, Action, "Reset to default", "4 connections, 32 MB, no wait", none()),
                     row(Id::Info, Info, "Streaming service", "Local proxy that downloads links", String::from(if self.streambuf_ok { "Running" } else { "Not running" })),
                     row(Id::Info, Info, "Usenet connections", "Set in the Usenet service", format!("{}", self.usenet_health.conns)),
                 ],
@@ -3905,6 +3905,10 @@ impl AppState {
                 self.font_load |= !self.sub_font.is_empty();
                 self.sub_font.clear();
                 self.toast = String::from("Subtitles look as they did at first.");
+                // The list may be shorter now.
+                if let Some(i) = self.settings_rows().iter().position(|r| r.id == SettingId::SubReset) {
+                    self.settings_focus = i;
+                }
             }
             SettingId::SubFont => {
                 self.fonts_dirty |= self.fonts.is_empty();

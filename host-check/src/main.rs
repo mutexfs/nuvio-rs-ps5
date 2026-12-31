@@ -1840,6 +1840,21 @@ fn run_tests() {
     for _ in 0..9 { st.handle_key(NavKey::Left); }
     assert_eq!(st.sub_style.shadow_offset_px, 0);
     st.settings_focus = row(&st, app::SettingId::SubShadow);
+    for (id, n) in [(app::SettingId::Look(panel::Control::Outline), 3), (app::SettingId::SubBox, 3)] {
+        st.settings_focus = row(&st, id);
+        for _ in 0..n { st.handle_key(NavKey::Right); }
+    }
+    st.settings_focus = row(&st, app::SettingId::SubReset);
+    let before = (st.settings_focus, st.subtitle_look(), st.sub_style, st.sub_font.clone());
+    st.handle_key(NavKey::Select);
+    assert!(st.settings_focus < before.0 && st.focused_setting().unwrap().id == app::SettingId::SubReset);
+    st.set_subtitle_look(before.1);
+    st.sub_font = before.3;
+    for (id, n) in [(app::SettingId::Look(panel::Control::Outline), 3), (app::SettingId::SubBox, 3)] {
+        st.settings_focus = row(&st, id);
+        for _ in 0..n { st.handle_key(NavKey::Left); }
+    }
+    st.settings_focus = row(&st, app::SettingId::SubShadow);
     subtitle_looks();
     st.settings_focus = row(&st, app::SettingId::SubSize);
     st.handle_key(NavKey::Right);
