@@ -45,17 +45,15 @@ pub enum SidebarItem {
     Discover = 1,
     Search = 2,
     Library = 3,
-    Addons = 4,
-    Settings = 5,
+    Settings = 4,
 }
 
 impl SidebarItem {
-    pub const ALL: [SidebarItem; 6] = [
+    pub const ALL: [SidebarItem; 5] = [
         SidebarItem::Home,
         SidebarItem::Discover,
         SidebarItem::Search,
         SidebarItem::Library,
-        SidebarItem::Addons,
         SidebarItem::Settings,
     ];
 
@@ -65,7 +63,6 @@ impl SidebarItem {
             SidebarItem::Discover => "Discover",
             SidebarItem::Search => "Search",
             SidebarItem::Library => "Library",
-            SidebarItem::Addons => "Add-ons",
             SidebarItem::Settings => "Settings",
         }
     }
@@ -76,7 +73,6 @@ impl SidebarItem {
             SidebarItem::Discover => "D",
             SidebarItem::Search => "S",
             SidebarItem::Library => "L",
-            SidebarItem::Addons => "A",
             SidebarItem::Settings => "G",
         }
     }
@@ -87,7 +83,6 @@ impl SidebarItem {
             SidebarItem::Discover => Screen::Discover,
             SidebarItem::Search => Screen::Search,
             SidebarItem::Library => Screen::Library,
-            SidebarItem::Addons => Screen::Addons,
             SidebarItem::Settings => Screen::Settings,
         }
     }
@@ -98,8 +93,8 @@ impl SidebarItem {
             Screen::Discover => 1,
             Screen::Search => 2,
             Screen::Library => 3,
-            Screen::Addons => 4,
-            Screen::Settings | Screen::Account | Screen::UsenetSetup | Screen::Files => 5,
+            // These are opened from Settings.
+            Screen::Settings | Screen::Account | Screen::Addons | Screen::UsenetSetup | Screen::Files => 4,
             Screen::Detail | Screen::Person | Screen::Streams => 0,
         }
     }
@@ -840,6 +835,7 @@ pub struct AppState {
 
     // Add-ons
     pub addons: Vec<AddonRow>,
+    /// 0 is the box to install one, then come the add-ons.
     pub addons_focus: usize,
     pub addon_input_mode: bool,
     pub addon_url_input: String,
@@ -2296,6 +2292,7 @@ impl AppState {
             }
             Screen::Addons => {
                 self.addon_input_mode = false;
+                self.addons_focus = 0;
             }
             Screen::Discover => {
                 self.discover_idx = 0;
@@ -3320,41 +3317,34 @@ impl AppState {
         if self.addon_input_mode {
             return self.handle_addon_input(key);
         }
-        let add_row = self.addons.len();
+        let at = self.addons_focus.checked_sub(1).filter(|&i| i < self.addons.len());
         match key {
-            NavKey::Shift | NavKey::Submit => {}
+            NavKey::Shift | NavKey::Submit | NavKey::Right => {}
             NavKey::Up => {
                 self.addons_focus = self.addons_focus.saturating_sub(1);
             }
             NavKey::Down => {
-                if self.addons_focus < add_row {
-                    self.addons_focus += 1;
-                }
+                self.addons_focus = (self.addons_focus + 1).min(self.addons.len());
             }
-            NavKey::Left => {
-                self.open_sidebar(4);
-            }
-            NavKey::Right | NavKey::Select => {
-                if self.addons_focus == add_row {
+            NavKey::Select => {
+                if let Some(i) = at {
+                    return AppAction::ToggleAddon(i);
+                } else {
                     self.addon_input_mode = true;
                     self.addon_url_input.clear();
                     self.addon_kb_idx = KB_START;
                     self.addon_shift = ShiftState::Off;
-                } else if self.addons_focus < add_row {
-                    return AppAction::ToggleAddon(self.addons_focus);
                 }
             }
             NavKey::TracksShortcut => {
-                if self.addons_focus < add_row {
-                    return AppAction::RemoveAddon(self.addons_focus);
+                if let Some(i) = at {
+                    return AppAction::RemoveAddon(i);
                 }
             }
             NavKey::PrevPage | NavKey::NextPage => {
                 return AppAction::RefreshAddons;
             }
-            NavKey::Back => {
-                self.open_sidebar(4);
-            }
+            NavKey::Left | NavKey::Back => self.back_to_settings(),
             NavKey::SearchShortcut => self.focus_screen(Screen::Search),
         }
         AppAction::None
@@ -3609,7 +3599,7 @@ impl AppState {
                 row(Id::UpdateNotice, Toggle(self.update_on), "Tell me about updates", "Asks GitHub for the newest version once a day. Sends nothing about you", none()),
                 row(Id::Info, Info, "Report a problem", "Send your firmware and /data/nuvio-rs/nuvio-rs.log, no other files", String::from("github.com/mutexfs/nuvio-rs-ps5")),
                 row(Id::Info, Info, "Title ID", "PS5 application", String::from("PPSA98787")),
-                row(Id::Info, Info, "Renderer", "Inter font and GPU video output", String::from("1080p UI, 4K HDR player")),
+                row(Id::Info, Info, "Renderer", "Inter font and GPU video output", String::from(if crate::gpu_ui::in_4k() { "4K UI, 4K HDR player" } else { "1080p UI, 4K HDR player" })),
             ],
         }
     }
@@ -3770,7 +3760,7 @@ impl AppState {
                     self.adjust_slider(r.id, key == NavKey::Right);
                 }
             }
-            NavKey::Left | NavKey::Back => self.open_sidebar(5),
+            NavKey::Left | NavKey::Back => self.open_sidebar(4),
             NavKey::Up => self.settings_focus = self.settings_focus.saturating_sub(1),
             NavKey::Down => {
                 let max = self.settings_rows().len().saturating_sub(1);

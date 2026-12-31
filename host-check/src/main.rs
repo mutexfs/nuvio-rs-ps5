@@ -1669,9 +1669,12 @@ fn run_tests() {
     assert!(!st.search_results.is_empty());
     st.handle_key(NavKey::Back);
     st.handle_key(NavKey::Down); // Library
-    st.handle_key(NavKey::Down); // Addons
+    st.handle_key(NavKey::Down); // Settings
     st.handle_key(NavKey::Select);
-    assert_eq!(st.screen, Screen::Addons);
+    // Add-ons are in Settings, as on Android TV, and lead back there.
+    assert!(st.open_setting(app::SettingId::OpenAddons));
+    st.handle_key(NavKey::Select);
+    assert_eq!((st.screen, st.addons_focus), (Screen::Addons, 0));
     st.set_addons(vec![
         AddonRow {
             name: String::from("Cinemeta"),
@@ -1694,15 +1697,22 @@ fn run_tests() {
             logo: String::new(),
         },
     ]);
-    st.addons_focus = 0;
+    // The box at the top is the first thing with the focus, and opens the keyboard.
+    assert_eq!(st.handle_key(NavKey::TracksShortcut), AppAction::None);
+    st.handle_key(NavKey::Select);
+    assert!(st.addon_input_mode);
+    st.handle_key(NavKey::Back);
+    assert!(!st.addon_input_mode && st.screen == Screen::Addons);
+    st.handle_key(NavKey::Down);
+    assert_eq!(st.handle_key(NavKey::Right), AppAction::None);
     assert_eq!(st.handle_key(NavKey::Select), AppAction::ToggleAddon(0));
+    st.handle_key(NavKey::Down);
     st.handle_key(NavKey::Down);
     assert_eq!(st.handle_key(NavKey::TracksShortcut), AppAction::RemoveAddon(1));
     st.handle_key(NavKey::Back);
-    st.handle_key(NavKey::Down); // Settings
+    assert_eq!((st.screen, st.focused_setting().map(|r| r.id)), (Screen::Settings, Some(app::SettingId::OpenAddons)));
     assert_eq!(st.sidebar_idx + 1, app::SidebarItem::ALL.len());
-    st.handle_key(NavKey::Select);
-    assert_eq!(st.screen, Screen::Settings);
+    st.settings_category = app::SettingsCategory::Account;
     // Usenet and films on a drive are opened from Settings, and lead back to their row.
     let row = |st: &AppState, id: app::SettingId| st.settings_rows().iter().position(|r| r.id == id).unwrap();
     for _ in 0..5 { st.handle_key(NavKey::NextPage); }
@@ -2327,10 +2337,12 @@ fn render_previews() {
 
     // Add-ons manager with manifest logos (Torrentio/OpenSubtitles) + fallback tiles.
     state.screen = Screen::Addons;
-    state.addons_focus = 1;
     state.status_line.clear();
-    gfx::render_app(&mut fb, &state, &mut images);
-    save_png("/work/previews/addons.png", &fb);
+    for (at, name) in [(state.addons.len(), "addons_end"), (0, "addons")] {
+        state.addons_focus = at;
+        gfx::render_app(&mut fb, &state, &mut images);
+        save_png(&format!("/work/previews/{}.png", name), &fb);
+    }
     println!("rendered /work/previews/addons.png");
 
     state.addon_input_mode = true;
@@ -2365,7 +2377,7 @@ fn render_previews() {
     state.files.open("");
     state.files.result(Ok(files::Listing { more: false, items: Vec::new() }));
     state.sidebar_focused = true;
-    state.sidebar_idx = 5;
+    state.sidebar_idx = 4;
     gfx::render_app(&mut fb, &state, &mut images);
     save_png("/work/previews/files_none.png", &fb);
     state.sidebar_focused = false;

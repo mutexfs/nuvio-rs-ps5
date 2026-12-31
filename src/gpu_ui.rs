@@ -124,6 +124,11 @@ pub fn shown() -> bool {
     unsafe { SHOWN }
 }
 
+/// The menus on the screen have more pixels than 1080p.
+pub fn in_4k() -> bool {
+    unsafe { SHOWN && REC.as_ref().map_or(false, |r| r.scale > 1.0) }
+}
+
 /// Something else was put on the screen.
 pub fn forget() {
     unsafe { SHOWN = false }

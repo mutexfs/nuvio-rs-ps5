@@ -11,7 +11,8 @@
   also with autoplay off.
 - The time and "Ends at" are at the top right of the player.
 - Settings has the same tabs as Android TV and shows when there are more. Playback is grouped in sections that open and
-  close; subtitles and network are now there.
+  close; subtitles and network are now there. Add-ons moved from the menu on the left to Settings, Content & Discovery.
+- Add-ons: the box at the top installs one. Before, it was only a picture and the real one was below the list.
 - Sharper menus on a 4K TV. The menus are drawn at 1080p and were simply stretched; now edges and letters stay sharp.
   Settings, Advanced, "Sharper menus" turns it off.
 - Someone in the cast can be opened: photo, date of birth, a short text, and their films and series, newest first.

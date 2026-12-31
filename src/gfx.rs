@@ -1706,11 +1706,11 @@ fn draw_sidebar(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
         let icon_size = dp(22.0);
         let ix0 = item_x + dp(13.0);
         let iy0 = iy + (item_h.saturating_sub(icon_size)) / 2;
-        let icon_key = ["asset:icon_home", "asset:icon_discover", "asset:icon_search", "asset:icon_library", "asset:icon_addons", "asset:icon_settings"][i.min(5)];
+        let icon_key = ["asset:icon_home", "asset:icon_discover", "asset:icon_search", "asset:icon_library", "asset:icon_settings"][i.min(4)];
         if !icon_art(fb, images, icon_key, ix0, iy0, icon_size, icon_tint) {
             let ix = ix0 + icon_size / 2;
             let iy_c = iy + item_h / 2;
-            draw_icon(fb, if i == 5 { 7 } else { i }, ix, iy_c, icon_size, icon_tint);
+            draw_icon(fb, if i == 4 { 7 } else { i }, ix, iy_c, icon_size, icon_tint);
         }
         if expanded {
             let label = item.label();
@@ -3906,6 +3906,10 @@ fn draw_addons(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
     let install_h = dp(20.0) * 2 + LH_TITLE_M + dp(12.0) + dp(40.0); // padding + title + field
     fill_rounded(fb, x0, y, content_w, install_h, card_r, p.background_card);
     let ip = dp(20.0);
+    let focused = !state.sidebar_focused && state.addons_focus == 0;
+    if focused {
+        stroke_rounded(fb, x0, y, content_w, install_h, card_r, dp(2.0), p.focus_ring);
+    }
     text(fb, x0 + ip, y + ip, "Install add-on", FS_TITLE_M, p.text_primary, WEIGHT_BOLD);
     let field_y = y + ip + LH_TITLE_M + dp(12.0);
     let field_h = dp(40.0);
@@ -3928,32 +3932,21 @@ fn draw_addons(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
     text(fb, x0, y, &header, FS_TITLE_L, p.text_primary, WEIGHT_SEMIBOLD);
     y += LH_TITLE_L + dp(14.0);
 
-    // Addon cards + Add URL row. Compact cards: padding 20dp, logo 48dp, name/desc/catalogs.
-    let total_focus = state.addons.len() + 1;
-    let focus = state.addons_focus.min(total_focus.saturating_sub(1));
+    // Compact cards: padding 20dp, logo 48dp, name/desc/catalogs. The list moves by whole cards.
     let row_h = dp(76.0);
     let row_gap = dp(12.0);
-    let add_h = dp(62.0);
-    // Scroll window so focused row remains visible.
-    let avail_bottom = lh() - dp(24.0);
-    let focus_h = if focus == state.addons.len() { add_h } else { row_h };
-    let focus_top_est = y + focus * (row_h + row_gap);
-    let scroll = if focus_top_est + focus_h > avail_bottom {
-        focus_top_est + focus_h - avail_bottom + dp(8.0)
-    } else {
-        0
-    };
-    let mut row_y = y.saturating_sub(scroll);
-    for i in 0..state.addons.len() {
+    let fit = ((lh() - dp(24.0)).saturating_sub(y) + row_gap) / (row_h + row_gap);
+    let first = state.addons_focus.min(state.addons.len()).saturating_sub(fit.max(1));
+    let mut row_y = y;
+    for i in first..state.addons.len() {
         let a = match state.addons.get(i) {
             Some(v) => v,
             None => continue,
         };
-        if row_y + row_h <= y || row_y >= lh() {
-            row_y += row_h + row_gap;
-            continue;
+        if row_y >= lh() {
+            break;
         }
-        let focused = !state.sidebar_focused && focus == i;
+        let focused = !state.sidebar_focused && state.addons_focus == i + 1;
         fill_rounded(fb, x0, row_y, content_w, row_h, card_r, p.background_card);
         if focused {
             stroke_rounded(fb, x0, row_y, content_w, row_h, card_r, dp(2.0), p.focus_ring);
@@ -3998,22 +3991,6 @@ fn draw_addons(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
         let pw = pill(fb, x0 + content_w - dp(150.0), row_y + (row_h.saturating_sub(dp(28.0))) / 2, pill_lbl, pill_col, pill_fg, FS_LABEL_M, dp(12.0), dp(28.0), WEIGHT_SEMIBOLD);
         let _ = pw;
         row_y += row_h + row_gap;
-    }
-
-    // Add add-on by URL row.
-    let add_i = state.addons.len();
-    if add_i >= focus.saturating_sub(8) && row_y < lh() && row_y + add_h > y {
-        let focused = !state.sidebar_focused && focus == add_i;
-        fill_rounded(fb, x0, row_y, content_w, add_h, card_r, p.background_card);
-        if focused {
-            stroke_rounded(fb, x0, row_y, content_w, add_h, card_r, dp(2.0), p.focus_ring);
-        }
-        let lx = x0 + dp(24.0);
-        let by = row_y + (add_h.saturating_sub(dp(36.0))) / 2;
-        fill_rounded(fb, lx, by, dp(36.0), dp(36.0), dp(10.0), blend(p.background_card, p.secondary, 45));
-        draw_icon(fb, 8, lx + dp(18.0), row_y + add_h / 2, dp(16.0), p.text_primary);
-        text(fb, lx + dp(36.0) + dp(18.0), row_y + dp(10.0), "Add add-on by URL", FS_TITLE_M, p.text_primary, WEIGHT_SEMIBOLD);
-        text(fb, lx + dp(36.0) + dp(18.0), row_y + dp(10.0) + LH_TITLE_M + dp(2.0), "Install a Stremio manifest  •  saved in /data/nuvio-rs/addons.json", FS_BODY_S, p.text_secondary, WEIGHT_REGULAR);
     }
 
     draw_sidebar(fb, state, images, p);
@@ -5853,14 +5830,14 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
                     items.push((&[R2], "Go"));
                     items.push((&[Circle], "Cancel"));
                 } else {
-                    if state.addons_focus < state.addons.len() {
+                    if state.addons_focus > 0 {
                         items.push((&[Cross], "On / Off"));
                         items.push((&[Square], "Remove"));
                     } else {
-                        items.push((&[Cross], "Install"));
+                        items.push((&[Cross], "Type the address"));
                     }
                     items.push((&[R1], "Refresh"));
-                    items.push((&[Circle], "Menu"));
+                    items.push((&[Circle], "Back"));
                 }
             }
             Screen::UsenetSetup => {
