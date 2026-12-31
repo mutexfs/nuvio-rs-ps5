@@ -3673,7 +3673,7 @@ impl AppState {
             Section::PlayerInterface => alloc::vec![
                     row(Id::PlayerSize, Choice, "Player size", "Title, times and buttons during a video", String::from(PLAYER_SIZES[self.player_size % PLAYER_SIZES.len()].0)),
                     row(Id::PreviewsAhead, Toggle(self.previews_ahead), "Load previews ahead", "Scrubbing previews are ready sooner. Downloads 100 MB to 1 GB more per film", none()),
-                    row(Id::StatsLine, Toggle(self.stats_line), "Playback stats", "One line at the top of a video: dropped pictures, bitrate, speed, buffer. Also in the player under Info", none()),
+                    row(Id::StatsLine, Toggle(self.stats_line), "Playback stats", "One line at the top of a video: dropped pictures (not after a jump or a wait), bitrate, speed, buffer. Also in the player under Info", none()),
                 ],
             Section::Audio => alloc::vec![
                     row(Id::AudioLang, Choice, "Preferred audio language", "Used when the file has a matching track", lang(self.settings_audio_lang, "File default")),

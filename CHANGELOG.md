@@ -13,7 +13,7 @@
 - The controls of the player take less room: one line with the times and the buttons that cannot be guessed. Format labels
   moved to a new Info screen (Options button): source, file, video, sound and subtitles.
 - Playback stats, one line at the top left while a video plays: dropped pictures, bitrate, download speed
-  and buffer. Off until you turn it on, in Info or in Settings, Playback, Player Interface.
+  and buffer. Pictures skipped to catch up after a jump, a pause or a wait for data are not counted as dropped. Off until you turn it on, in Info or in Settings, Playback, Player Interface.
 - A place or chapter chosen while paused plays at once.
 - Home: every row keeps its own place, as on Android TV. Going right in one no longer moves the others.
 - Discover and Library: Right stops at the edge of the grid instead of going on in the next line.

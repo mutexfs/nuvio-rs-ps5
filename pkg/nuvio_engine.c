@@ -992,6 +992,9 @@ static int              g_drop_streak = 0;
 static int              g_dropped = 0;
 /* Since the app started, for the line of measurements. */
 static int              g_dropped_all = 0;
+/* Until then the picture may still be catching up after a jump, a pause or a wait for data. */
+static int64_t          g_catch_up_until_us = 0;
+#define CATCH_UP_US 3000000LL
 
 /* Handshake slot between video decode thread (producer) and main GPU thread (consumer).
  * Keeps borrowed pp_frame decoder memory alive until evo_agc_blit_yuv() finishes. */
@@ -3045,6 +3048,10 @@ int nuvio_player_present_tick(const uint32_t *osd_argb, int osd_w, int osd_h, in
     }
 
     int refill = refill_wait();
+    /* Few packets left: the source is late, not the player. */
+    if (refill || g_paused || g_seek_req || g_presented_serial != g_seek_serial || now_us() < g_bs_hold_until_us ||
+        (!g_eof_reached && g_vq.count < 8))
+        g_catch_up_until_us = now_us() + CATCH_UP_US;
     pthread_mutex_lock(&g_frame_mtx);
     int have = g_frame_ready && !refill;
     if (!have) {
@@ -3105,7 +3112,7 @@ int nuvio_player_present_tick(const uint32_t *osd_argb, int osd_w, int osd_h, in
             /* Video frame > 90ms late: drop it to catch up to audio (cap 4 drops in a row) */
             g_drop_streak++;
             g_dropped++;
-            g_dropped_all++;
+            if (now >= g_catch_up_until_us) g_dropped_all++;
             g_frame_ready = 0;
             pthread_cond_signal(&g_frame_cv_consumed);
             pthread_mutex_unlock(&g_frame_mtx);
