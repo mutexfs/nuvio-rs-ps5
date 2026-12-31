@@ -179,6 +179,13 @@ static int bs_adopt_track(void) {
     return adopt;
 }
 
+/* Sets the clock in silence, the receiver's delay taken off. */
+static void bs_clock(int64_t sent_us) {
+    int64_t t = sent_us - (int64_t)g_bs_delay_ms * 1000;
+    g_audio_clock_us = t > 0 ? t : 0;
+    g_last_pos_us = g_audio_clock_us;
+}
+
 /* Plays until the session ends, the track changes or the format fails. */
 static void bs_play(void) {
     const BsRoute r = g_bs_route;
@@ -253,13 +260,29 @@ static void bs_play(void) {
             continue;
         }
 
-        if (g_aq.count == 0 && !g_aq.eof) { bs_send_null(5); continue; }
+        if (g_aq.count == 0 && !g_aq.eof) {
+            bs_send_null(5); /* one grain */
+            /* No sound here, and the reader waits for the picture, which waits for this clock. */
+            if (vq_full() && base_us >= 0 && my_serial == g_seek_serial) {
+                played += r.grain;
+                bs_clock(base_us + played * 1000000LL / bytes_per_s);
+            }
+            continue;
+        }
         int pr = pq_pop(&g_aq, pkt, my_serial);
         if (pr < 0) break;
         if (pr == 2) { my_serial = 0; continue; }
         if (pr == 0) {
             if (pk.len > 0 && bsp_reset(&pk) != 0) { bs_fail(&r); break; }
-            bs_send_null(10);
+            /* The picture may be longer than the sound and follows this clock. */
+            g_audio_done = my_serial;
+            bs_send_null(5); /* one grain */
+            if (my_serial != g_seek_serial) continue;
+            if (base_us < 0 && g_audio_clock_valid) { base_us = g_audio_clock_us + (int64_t)g_bs_delay_ms * 1000; played = 0; }
+            if (base_us >= 0) {
+                played += r.grain;
+                bs_clock(base_us + played * 1000000LL / bytes_per_s);
+            }
             continue;
         }
 

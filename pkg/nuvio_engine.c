@@ -904,6 +904,9 @@ static int              g_stream_w = 0;
 static int              g_stream_h = 0;
 static char             g_vcodec_name[32];
 static int64_t          g_duration_us = 0;
+/* The jump (g_seek_serial) for which everything up to the end was played. */
+static volatile int g_video_done = 0;
+static volatile int g_audio_done = 0;
 
 static PktQueue         g_vq;
 static PktQueue         g_aq;
@@ -1479,6 +1482,8 @@ static void *demux_thread_fn(void *arg) {
     return NULL;
 }
 
+static int vq_full(void) { return g_vq.count >= g_vq.max_packets || g_vq.bytes >= g_vq.max_bytes; }
+
 #include "bs_packer.h"
 #include "nuvio_bitstream.inc"
 
@@ -1578,6 +1583,18 @@ static void *audio_thread_fn(void *arg) {
             continue;
         }
 
+        if (base_audio_pts_us >= 0 && g_aq.count == 0 && !g_aq.eof) {
+            /* No sound here, and the reader waits for the picture, which waits for
+             * this clock: go on in silence. */
+            if (!vq_full()) { usleep(5000); continue; }
+            if (g_audio_h >= 0) sceAudioOutOutput(g_audio_h, silence);
+            else usleep(42000);
+            if (my_serial != g_seek_serial) continue;
+            played_samples += AUDIO_BLK_SAMPLES;
+            g_audio_clock_us = base_audio_pts_us + (played_samples * 1000000LL) / 48000LL;
+            g_last_pos_us = g_audio_clock_us;
+            continue;
+        }
         int pr = pq_pop(&g_aq, pkt, my_serial);
         if (pr < 0) break;
         if (pr == 2) {
@@ -1589,13 +1606,19 @@ static void *audio_thread_fn(void *arg) {
             continue;
         }
         if (pr == 0) {
-            /* EOF: flush remaining partial block or output silence */
-            if (pcm_frames > 0 && g_audio_h >= 0) {
-                memset(pcm_ring + pcm_frames * 2, 0, (size_t)(AUDIO_BLK_SAMPLES - pcm_frames) * 4);
-                sceAudioOutOutput(g_audio_h, pcm_ring);
-                pcm_frames = 0;
-            } else {
-                usleep(10000);
+            /* EOF: the rest, then silence. The clock goes on, because the picture
+             * follows it and is often a little longer than the sound. */
+            if (pcm_frames > 0) memset(pcm_ring + pcm_frames * 2, 0, (size_t)(AUDIO_BLK_SAMPLES - pcm_frames) * 4);
+            else g_audio_done = my_serial;
+            if (g_audio_h >= 0) sceAudioOutOutput(g_audio_h, pcm_frames > 0 ? pcm_ring : silence);
+            else usleep(42000);
+            pcm_frames = 0;
+            if (my_serial != g_seek_serial) continue;
+            if (base_audio_pts_us < 0 && g_audio_clock_valid) { base_audio_pts_us = g_audio_clock_us; played_samples = 0; }
+            if (base_audio_pts_us >= 0) {
+                played_samples += AUDIO_BLK_SAMPLES;
+                g_audio_clock_us = base_audio_pts_us + (played_samples * 1000000LL) / 48000LL;
+                g_last_pos_us = g_audio_clock_us;
             }
             continue;
         }
@@ -1727,6 +1750,7 @@ static void *video_thread_fn(void *arg) {
     int my_serial = 1;
     int preview_serial = 0, skipped = 0;
     int64_t preview_us = 0;
+    int drained = 0;    /* the jump for which the decoder was told that this was all */
 
     while (!g_session_abort) {
         if (my_serial != g_seek_serial) {
@@ -1796,6 +1820,7 @@ static void *video_thread_fn(void *arg) {
         }
         if (rr < 0) {
             char eb[96];
+            if (g_eof_reached && g_vq.count == 0) g_video_done = my_serial;
             snprintf(eb, sizeof(eb), "[engine] evo_vdec_receive fatal rc=%d", rr);
             elog(eb);
             usleep(20000);
@@ -1811,7 +1836,17 @@ static void *video_thread_fn(void *arg) {
                 my_serial = g_seek_serial;
                 continue;
             }
-            if (pr == 0) { usleep(10000); continue; }
+            if (pr == 0) {
+                /* The decoder still keeps the last pictures back. */
+                if (drained != my_serial) {
+                    drained = my_serial;
+                    (void)evo_vdec_send_ts(g_vdec, NULL, 0, INT64_MIN, INT64_MIN);
+                } else {
+                    g_video_done = my_serial;
+                    usleep(10000);
+                }
+                continue;
+            }
             have_pending = 1;
             if (g_seek_data_us == 0) g_seek_data_us = now_us();
         }
@@ -2193,6 +2228,7 @@ int nuvio_player_open(const char *url, int user_id) {
     g_paused = 0;
     g_eof_reached = 0;
     g_seek_req = 0;
+    g_video_done = g_audio_done = 0;
     g_seek_serial = 1;
     g_seek_wall_us = 0;
     g_v_discard_until_us = -1;
@@ -2702,7 +2738,11 @@ int nuvio_player_frame_ready(void) {
     return g_frame_ready && !g_seek_req && g_ready_serial == g_seek_serial;
 }
 
-int nuvio_player_ended(void) { return g_eof_reached && g_vq.count == 0 && !g_seek_req; }
+/* Everything was read, shown and heard. */
+int nuvio_player_ended(void) {
+    return g_eof_reached && !g_seek_req && g_vq.count == 0 && !g_frame_ready &&
+           g_video_done == g_seek_serial && (!g_has_audio || g_audio_done == g_seek_serial);
+}
 
 int64_t nuvio_now_ms(void) { return now_us() / 1000; }
 
@@ -2727,7 +2767,7 @@ int nuvio_player_present_tick(const uint32_t *osd_argb, int osd_w, int osd_h, in
     int have = g_frame_ready;
     if (!have) {
         pthread_mutex_unlock(&g_frame_mtx);
-        if (g_eof_reached && g_vq.count == 0 && !g_seek_req) return -1;
+        if (nuvio_player_ended()) return -1;
         if (osd_pending && g_last_valid) {
             /* No new picture (paused, jumping or loading): keep the OSD moving. */
             int trc0 = picture_trc(&g_last_frame);
