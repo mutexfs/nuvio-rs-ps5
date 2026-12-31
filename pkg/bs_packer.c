@@ -4,6 +4,7 @@
 #include <string.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/mem.h>
+#include <libavutil/opt.h>
 
 #define AC3_FRAME 1536
 
@@ -190,6 +191,35 @@ static int pcm_layout(AVChannelLayout *l, const AVFrame *frm) {
     return 0;
 }
 
+struct SwrContext *bsp_swr_open(const AVChannelLayout *to, const AVChannelLayout *from, int fmt, int rate, int *fine) {
+    struct SwrContext *s = NULL;
+    *fine = av_get_bytes_per_sample((enum AVSampleFormat)fmt) > 2;
+    if (swr_alloc_set_opts2(&s, to, *fine ? AV_SAMPLE_FMT_FLT : AV_SAMPLE_FMT_S16, 48000,
+                            from, (enum AVSampleFormat)fmt, rate, 0, NULL) < 0) return NULL;
+    /* Mixing down to fewer channels must not get louder than full scale. swr sees to
+     * that by itself for S16, for float it has to be told. */
+    if ((*fine && av_opt_set_double(s, "rematrix_maxval", 1.0, 0) < 0) || swr_init(s) < 0) swr_free(&s);
+    return s;
+}
+
+/* Plain rounding turns the lost bits into distortion that follows the sound; with
+ * this noise (triangular, more of it in the high tones) they become a faint even hiss.
+ * Not swr's own dither: it adds the noise in place, and channels the film does not
+ * have are never cleared, so there it grows louder for as long as the film runs. */
+void bsp_dither(BsDither *d, const float *in, int16_t *out, int frames, int channels) {
+    for (int i = 0; i < frames; i++) {
+        for (int c = 0; c < channels; c++) {
+            d->seed = d->seed * 1664525u + 1013904223u;
+            float r = (float)(d->seed >> 8) * (1.0f / 16777216.0f);
+            float noise = r - d->last[c];
+            d->last[c] = r;
+            float x = *in++;
+            double v = x == 0.0f ? 0.0 : (double)x * 32768.0 + noise; /* silence stays silent */
+            *out++ = v >= 32767.0 ? 32767 : v > -32768.0 ? (int16_t)((int)(v + 32768.5) - 32768) : -32768;
+        }
+    }
+}
+
 static int pcm_frame(BsPacker *p, const AVFrame *frm) {
     int ch = frm->ch_layout.nb_channels;
     if (ch <= 0 || frm->sample_rate <= 0) return -1;
@@ -197,14 +227,9 @@ static int pcm_frame(BsPacker *p, const AVFrame *frm) {
         if (p->swr) swr_free(&p->swr);
         AVChannelLayout in = {0}, to = AV_CHANNEL_LAYOUT_7POINT1;
         int rc = pcm_layout(&in, frm);
-        if (rc >= 0) rc = swr_alloc_set_opts2(&p->swr, &to, AV_SAMPLE_FMT_S16, 48000, &in,
-                                              (enum AVSampleFormat)frm->format, frm->sample_rate, 0, NULL);
-        if (rc >= 0) rc = swr_init(p->swr);
+        if (rc >= 0) p->swr = bsp_swr_open(&to, &in, frm->format, frm->sample_rate, &p->fine);
         av_channel_layout_uninit(&in);
-        if (rc < 0) {
-            if (p->swr) swr_free(&p->swr);
-            return -1;
-        }
+        if (!p->swr) return -1;
         p->in_rate = frm->sample_rate;
         p->in_fmt = frm->format;
         p->in_ch = ch;
@@ -213,11 +238,13 @@ static int pcm_frame(BsPacker *p, const AVFrame *frm) {
     int left = frm->nb_samples;
     for (;;) {
         int16_t tmp[512 * 8];
-        uint8_t *to = (uint8_t *)tmp;
+        float wide[512 * 8];
+        uint8_t *to = p->fine ? (uint8_t *)wide : (uint8_t *)tmp;
         int n = swr_convert(p->swr, &to, 512, in, left);
         if (n < 0) return -1;
         left = 0; /* the rest waits inside swr */
-        if (n > 0 && sink_write(p, to, n * 16) < 0) return -1;
+        if (p->fine) bsp_dither(&p->dither, wide, tmp, n, 8);
+        if (n > 0 && sink_write(p, (const uint8_t *)tmp, n * 16) < 0) return -1;
         if (n < 512) return 0;
     }
 }

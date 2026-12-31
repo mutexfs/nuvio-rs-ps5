@@ -1546,10 +1546,13 @@ static void *audio_thread_fn(void *arg) {
     AVPacket *pkt = av_packet_alloc();
     AVFrame  *frm = av_frame_alloc();
     struct SwrContext *swr = NULL;
-    int swr_sr = 0, swr_fmt = -1, swr_ch = 0;
+    int swr_sr = 0, swr_fmt = -1, swr_ch = 0, swr_fine = 0;
+    BsDither dither = {0};
+    float   *wide     = (float *)calloc(8192 * 2, sizeof(float));
     int16_t *pcm_ring = (int16_t *)calloc(8192 * 2, sizeof(int16_t));
     int16_t *silence  = (int16_t *)calloc(AUDIO_BLK_SAMPLES * 2, sizeof(int16_t));
-    if (!pcm_ring || !silence) {
+    if (!wide || !pcm_ring || !silence) {
+        free(wide);
         free(pcm_ring);
         free(silence);
         av_frame_free(&frm);
@@ -1707,9 +1710,8 @@ static void *audio_thread_fn(void *arg) {
                 if (!swr || swr_sr != frm->sample_rate || swr_fmt != frm->format || swr_ch != in_ch) {
                     if (swr) swr_free(&swr);
                     AVChannelLayout out_ch = AV_CHANNEL_LAYOUT_STEREO;
-                    if (swr_alloc_set_opts2(&swr, &out_ch, AV_SAMPLE_FMT_S16, 48000,
-                                            &frm->ch_layout, (enum AVSampleFormat)frm->format,
-                                            frm->sample_rate, 0, NULL) >= 0 && swr_init(swr) >= 0) {
+                    swr = bsp_swr_open(&out_ch, &frm->ch_layout, frm->format, frm->sample_rate, &swr_fine);
+                    if (swr) {
                         swr_sr = frm->sample_rate;
                         swr_fmt = frm->format;
                         swr_ch = in_ch;
@@ -1724,9 +1726,11 @@ static void *audio_thread_fn(void *arg) {
                 }
                 int space = 8192 - pcm_frames;
                 if (space > 0) {
-                    uint8_t *dst_ptr = (uint8_t *)(pcm_ring + pcm_frames * 2);
+                    int16_t *dst = pcm_ring + pcm_frames * 2;
+                    uint8_t *dst_ptr = swr_fine ? (uint8_t *)wide : (uint8_t *)dst;
                     const uint8_t **src = (const uint8_t **)frm->extended_data;
                     int out_n = swr_convert(swr, &dst_ptr, space, src, frm->nb_samples);
+                    if (out_n > 0 && swr_fine) bsp_dither(&dither, wide, dst, out_n, 2);
                     if (out_n > 0) pcm_frames += out_n;
                 }
                 av_frame_unref(frm);
@@ -1736,6 +1740,7 @@ static void *audio_thread_fn(void *arg) {
     }
 
     if (swr) swr_free(&swr);
+    free(wide);
     free(pcm_ring);
     free(silence);
     av_frame_free(&frm);
