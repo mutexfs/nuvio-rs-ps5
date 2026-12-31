@@ -261,6 +261,9 @@ void nuvio_gfx_shutdown(void) {
  * ========================================================================= */
 #define HTTP_AVIO_BUF_SIZE (2 * 1024 * 1024)
 #define HTTP_IO_RETRIES    3
+/* A running video keeps asking this long before it gives up: a router that
+ * restarts or a weak Wi-Fi should not end the film. */
+#define HTTP_PATIENCE_US   60000000LL
 
 typedef struct {
     char    host[128];
@@ -507,10 +510,18 @@ static int http_open_at(HttpCtx *h, int64_t offset) {
     return -310;
 }
 
+static volatile int g_threads_started = 0;
+
+/* A second, less when the player closes or a jump comes. */
+static void http_pause(const HttpCtx *h) {
+    for (int i = 0; i < 50 && !http_stopped(h) && !g_io_seek_wait; i++) usleep(20000);
+}
+
 static int http_reconnect_at(HttpCtx *h, int64_t target) {
+    int rc = -1;
     for (int attempt = 0; attempt < HTTP_IO_RETRIES; attempt++) {
         if (http_stopped(h)) return -1;
-        if (http_open_at(h, target) == 0) {
+        if ((rc = http_open_at(h, target)) == 0) {
             if (h->opens > 24) return 0; /* enough lines in the log */
             char dbg[160];
             snprintf(dbg, sizeof(dbg), "[engine] HTTP resume at %lld (attempt %d)",
@@ -520,7 +531,7 @@ static int http_reconnect_at(HttpCtx *h, int64_t target) {
         }
         usleep(120000);
     }
-    return -1;
+    return rc;
 }
 
 /* Recently read blocks. Some files keep sound and picture a megabyte apart, so
@@ -554,12 +565,26 @@ static IoBlk *blk_find(int64_t idx) {
 /* Reads from the network until block `idx` is in the cache. */
 static IoBlk *blk_load(HttpCtx *h, int64_t idx) {
     int64_t keep = h->pos;
-    for (int attempt = 0; attempt < HTTP_IO_RETRIES && !http_stopped(h) && !g_io_seek_wait; attempt++) {
+    /* While opening there is no patience: the next source is tried instead. */
+    int64_t give_up = g_threads_started ? now_us() + HTTP_PATIENCE_US : 0;
+    for (int attempt = 0; (attempt < HTTP_IO_RETRIES || now_us() < give_up) && !http_stopped(h) && !g_io_seek_wait; attempt++) {
+        if (attempt == HTTP_IO_RETRIES) elog("[engine] no data: still trying");
+        if (attempt >= HTTP_IO_RETRIES) http_pause(h);
         if (h->fd < 0 || idx < h->net_blk || idx - h->net_blk > BLK_SKIP) {
             http_close(h);
-            int rc = http_reconnect_at(h, idx * BLK_SIZE);
+            /* Once a second is enough while the server is away. */
+            int rc = attempt < HTTP_IO_RETRIES ? http_reconnect_at(h, idx * BLK_SIZE) : http_open_at(h, idx * BLK_SIZE);
             h->pos = keep;
-            if (rc != 0) return NULL;
+            if (rc != 0) {
+                http_close(h); /* it may have stopped halfway, at the wrong place */
+                /* 4xx is a clear no, except "too slow" and "too many requests". */
+                int no = rc <= -400 && rc > -500 && rc != -408 && rc != -429;
+                if (now_us() < give_up && !no) {
+                    if (attempt < HTTP_IO_RETRIES) attempt = HTTP_IO_RETRIES - 1;
+                    continue;
+                }
+                return NULL;
+            }
             h->net_blk = idx;
         }
         while (h->net_blk <= idx) {
@@ -924,7 +949,6 @@ static int64_t      g_refill_since_us = 0;
 static pthread_t        g_demux_th;
 static pthread_t        g_audio_th;
 static pthread_t        g_video_th;
-static int              g_threads_started = 0;
 static volatile int     g_session_abort = 0;
 static volatile int     g_paused = 0;
 static volatile int     g_eof_reached = 0;
