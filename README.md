@@ -41,6 +41,8 @@ have a look before you trust it.
   (with Atmos) for a receiver.
 - **Subtitles**: text, Blu-ray and DVD pictures, and add-ons, with your own font, size, colour and background.
 - **Updates itself**: a banner tells you when a new version is out, and one button installs it.
+- **Info while you watch**: Options shows the source, file, video and sound, and can turn on a line with dropped
+  pictures, bitrate, download speed and buffer.
 - **Extras**: scrubbing previews, chapters, trailers inside the app, skip intro, next
   episode, what else an actor is in, and the source and tracks you picked last time.
 
@@ -88,9 +90,11 @@ python tools/install.py 192.168.1.50 --go    # does it
 | Cross | Open, play, pause |
 | Circle | Back. On Home it opens the menu; from there, Circle twice closes the app |
 | L1 / R1 | Switch tabs |
+| Triangle (in the list of sources) | Choose the order |
 | Square (while playing) | Audio and subtitles |
 | Left / Right (while playing) | Look for a place with pictures, then Cross. L1 / R1: a minute |
 | Up / Down (while playing) | Chapters |
+| Options (while playing) | Info about the video, and the playback stats |
 | On a keyboard | Triangle: space, Square: delete, L2: shift, R2: go |
 | Circle (while playing) | Hides the controls; again leaves the video |
 

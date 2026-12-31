@@ -3,8 +3,9 @@
 ## 0.15.0
 
 - Scrubbing previews: Left or Right in a film opens a row of pictures, ten seconds apart. L1 and R1 go a minute, holding
-  glides faster and faster, Cross goes there, Circle cancels. Only the title and the bar are under it. Until the right picture is there, the nearest one stands in, a little darker. Film
-  and previews together never use more connections than you have set. Not for .ts and .m2ts files.
+  glides faster and faster, Cross goes there, Circle cancels. Only the title and the bar are under it. Until the right
+  picture is there, the nearest one stands in, a little darker. Film and previews together never use more connections
+  than you have set. Not for .ts and .m2ts files.
 - "Load previews ahead" in Settings, Playback, Player Interface: collects the pictures while the film plays, so that they
   are there at once. Off unless you turn it on, because it downloads 100 MB to 1 GB more per film.
 - A Next Episode card near the end of an episode: Cross starts it. An episode that ends now leads on to the next one,
@@ -12,8 +13,9 @@
 - The time and "Ends at" are at the top right of the player.
 - The controls of the player take less room: one line with the times and the buttons that cannot be guessed. Format labels
   moved to a new Info screen (Options button): source, file, video, sound and subtitles.
-- Playback stats, one line at the top left while a video plays: dropped pictures, bitrate, download speed
-  and buffer. Pictures skipped to catch up after a jump, a pause or a wait for data are not counted as dropped. Off until you turn it on, in Info or in Settings, Playback, Player Interface.
+- Playback stats, one line at the top left while a video plays: dropped pictures, bitrate, download speed and buffer.
+  Pictures skipped to catch up after a jump, a pause or a wait for data are not counted as dropped. Off until you turn it
+  on, in Info or in Settings, Playback, Player Interface.
 - A place or chapter chosen while paused plays at once.
 - Home: every row keeps its own place, as on Android TV. Going right in one no longer moves the others.
 - Discover and Library: Right stops at the edge of the grid instead of going on in the next line.
