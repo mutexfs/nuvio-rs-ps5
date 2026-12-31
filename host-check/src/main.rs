@@ -2414,7 +2414,7 @@ fn render_previews() {
         paused: false,
         progress: 0.42,
         position_text: "00:42:16",
-        duration_text: "02:49:00   ·   Ends at 23:40",
+        duration_text: "02:49:00",
         osd_visible: true,
         subtitle_text: "Do not go gentle\ninto that good night.",
         sub_style: &style,
@@ -2429,6 +2429,7 @@ fn render_previews() {
         row: false,
     };
     gfx::render_player_overlay(&mut fb, &osd);
+    gfx::render_player_clock(&mut fb, "21:14", "23:40");
     save_png("/work/previews/player_osd.png", &fb);
     for size in [80, 100, 150, 200] {
         gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
@@ -2461,6 +2462,7 @@ fn render_previews() {
             gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
             if controls {
                 gfx::render_player_overlay(&mut fb, &gfx::PlayerOsd { subtitle_text: "", ..osd });
+                gfx::render_player_clock(&mut fb, "9:14 PM", "11:40 PM");
             }
             gfx::render_next_card(&mut fb, &images, "S1 E2 \u{2022} Mother of Invention and a very long title that goes on and on", "test:next", status, controls, &p);
             gfx::render_subtitle(&mut fb, "Subtitles stay above the card\nwhile it is up.", &style, gfx::next_card_clearance(controls));

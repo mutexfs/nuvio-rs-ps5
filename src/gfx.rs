@@ -5990,6 +5990,19 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
     }
 }
 
+/// PlayerClockOverlay: the time, and when the video ends, top right with the controls.
+pub fn render_player_clock(fb: &mut [u32], now: &str, ends: &str) {
+    if fb.len() < WIDTH * HEIGHT {
+        return;
+    }
+    let right = lw() - 60;
+    let tw = text_width_px(now, 26.0, WEIGHT_SEMIBOLD);
+    draw_text_shadow_weight(fb, right.saturating_sub(tw), 52, now, 26.0, 0xF5FF_FFFF, WEIGHT_SEMIBOLD, 2);
+    let line = format!("Ends at {}", ends);
+    let tw = text_width_px(&line, 20.0, WEIGHT_REGULAR);
+    draw_text_shadow_weight(fb, right.saturating_sub(tw), 86, &line, 20.0, 0xC7FF_FFFF, WEIGHT_REGULAR, 1);
+}
+
 const NEXT_CARD_H: usize = 164;
 
 /// From the bottom to the card: above the open controls, else in the corner.

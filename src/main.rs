@@ -3092,10 +3092,7 @@ unsafe fn run_playback_loop(
                     Some(o) if sub_sel >= extras::OUTSIDE => join_dot(app::language_name(&o.lang), &fit_owned(&o.title, 40)),
                     _ => name_of(sub_sel).map_or_else(|| String::from("Off"), |t| subtitle_track_name(t)),
                 };
-                let mut dur_text = if dur_ms > 0 { fmt_time((dur_ms / 1000) as u32) } else { String::from("--:--") };
-                if let Some((zone, day24)) = wall.filter(|_| dur_ms > 0) {
-                    dur_text.push_str(&format!("   ·   Ends at {}", app::clock(unix_now() + (dur_ms - shown_pos).max(0) / 1000, zone, day24)));
-                }
+                let dur_text = if dur_ms > 0 { fmt_time((dur_ms / 1000) as u32) } else { String::from("--:--") };
                 gfx::render_player_overlay(osd_fb, &PlayerOsd {
                     title,
                     subtitle: subtitle_label,
@@ -3121,6 +3118,9 @@ unsafe fn run_playback_loop(
                 if let Some(s) = skip_part.filter(|_| skip_shown) {
                     let left = if osd_on { None } else { Some(skip_left as f32 / SKIP_SHOW_MS as f32) };
                     gfx::render_skip_button(osd_fb, extras::label(&s, &skips), left, !osd_on, &prefs.palette);
+                }
+                if osd_on && chapter_menu.is_none() {
+                    show_clock(osd_fb, wall, dur_ms, shown_pos);
                 }
                 if let Some(n) = prefs.next.as_ref().filter(|_| card_on) {
                     let status = if prefs.auto_next && card_armed { format!("Playing in {}s", (card_left + 999) / 1000) } else { String::new() };
@@ -3186,6 +3186,15 @@ unsafe fn run_playback_loop(
         pos_ms = 0;
     }
     PlayResult { status: format!("STOPPED {}", title), error, ended, next: go_next, pos_ms, dur_ms, keep, sound, look }
+}
+
+/// The time and when the video ends, in the top right corner. This player has one speed.
+fn show_clock(fb: &mut [u32], wall: Option<(i64, bool)>, dur_ms: i64, pos_ms: i64) {
+    if let Some((zone, day24)) = wall {
+        let now = unix_now();
+        let ends = if dur_ms > 0 { app::clock(now + (dur_ms - pos_ms).max(0) / 1000, zone, day24) } else { String::from("--:--") };
+        gfx::render_player_clock(fb, &app::clock(now, zone, day24), &ends);
+    }
 }
 
 // ---------------------------------------------------------------------------
