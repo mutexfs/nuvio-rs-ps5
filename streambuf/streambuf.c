@@ -51,7 +51,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define SB_VERSION        "0.8.7"
+#define SB_VERSION        "0.8.8"
 #define SB_PORT           8787
 #define SB_CHUNK_SIZE     (2u * 1024u * 1024u)   /* 2 MiB aligned chunks */
 #define SB_CACHE_SLOTS    64                     /* 64 * 2 MiB = 128 MiB RAM cache */

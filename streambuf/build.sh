@@ -31,6 +31,11 @@ make -C /tmp/mbedtls/library -j"$(nproc)" \
   CFLAGS="-O2 -fPIC -DMBEDTLS_NO_PLATFORM_ENTROPY -DMBEDTLS_ENTROPY_HARDWARE_ALT -I../include -I../framework/psutil -I." \
   static >/tmp/mbedtls-build.log 2>&1 || { tail -n 40 /tmp/mbedtls-build.log; exit 1; }
 
+# The small program that opens the app again, as bytes for update.h.
+"$CC" -std=c11 -O2 -Wall -Wextra -Werror /work/launch.c -lSceSystemService -lSceUserService -o /tmp/launch.elf
+"$PS5_PAYLOAD_SDK/bin/prospero-strip" /tmp/launch.elf
+python3 -c "d = open('/tmp/launch.elf', 'rb').read(); open('/work/launch_elf.h', 'w').write('static const unsigned char g_launch_elf[%d] = {%s};\n' % (len(d), ','.join(map(str, d))))"
+
 "$CC" -std=c11 -O2 -Wall -Wextra -Werror \
   -DMBEDTLS_NO_PLATFORM_ENTROPY \
   -I/tmp/mbedtls/include \

@@ -580,8 +580,7 @@ static const char *up_run(const char *version) {
     return err;
 }
 
-/* Opens the app. The system's functions are looked up here and not linked, so a console
- * without them only loses this and not the whole helper. */
+/* Opens the app, by a small program of its own: launch.c says why. */
 #ifdef UP_TEST_LAUNCH
 static int up_launch(void) {
     FILE *f = fopen(UP_TEST_LAUNCH, "a");
@@ -590,52 +589,24 @@ static int up_launch(void) {
     return fclose(f);
 }
 #else
-int sceKernelLoadStartModule(const char *path, size_t args, const void *argp, uint32_t flags, void *opt, int *res);
-int sceKernelDlsym(int handle, const char *name, void **out);
-
-typedef struct {
-    uint32_t size, user, opt;
-    uint64_t crash_report;
-    uint32_t check_flag;
-} UpLaunch;
-
-static void *up_sym(int lib, const char *name) {
-    void *p = NULL;
-    if (lib <= 0 || sceKernelDlsym(lib, name, &p) != 0) p = NULL;
-    if (!p) sb_log("relaunch: no %s (lib 0x%x)", name, (unsigned)lib);
-    return p;
-}
+#include "launch_elf.h" /* made from launch.c by build.sh */
 
 static int up_launch(void) {
-    int sys = sceKernelLoadStartModule("/system/common/lib/libSceSystemService.sprx", 0, NULL, 0, NULL, NULL);
-    int usr = sceKernelLoadStartModule("/system/common/lib/libSceUserService.sprx", 0, NULL, 0, NULL, NULL);
-    int (*running)(void), (*title)(int, char *), (*init)(void *), (*user)(uint32_t *), (*launch)(const char *, char **, UpLaunch *);
-    *(void **)&running = up_sym(sys, "sceSystemServiceGetAppIdOfRunningBigApp");
-    *(void **)&title = up_sym(sys, "sceSystemServiceGetAppTitleId");
-    *(void **)&launch = up_sym(sys, "sceSystemServiceLaunchApp");
-    *(void **)&init = up_sym(usr, "sceUserServiceInitialize");
-    *(void **)&user = up_sym(usr, "sceUserServiceGetForegroundUser");
-    if (!running || !title || !launch || !init || !user) return -1;
-    /* The app may still be closing. Something else that was opened meanwhile is left alone. */
-    for (int i = 0; ; i++) {
-        char id[32] = {0};
-        int app = running();
-        if (app <= 0) break;
-        (void)title(app, id);
-        if (strcmp(id, UP_ID) != 0 || i >= 20 || g_stop) { sb_log("relaunch: %s is open", id); return -1; }
-        struct timespec w = { 0, 500000000L };
-        nanosleep(&w, NULL);
-    }
-    UpLaunch c;
-    memset(&c, 0, sizeof(c));
-    c.size = sizeof(c);
-    (void)init(NULL);
-    int rc = user(&c.user);
-    if (rc != 0) { sb_log("relaunch: no user 0x%x", (unsigned)rc); return -1; }
-    char *argv[] = { NULL };
-    rc = launch(UP_ID, argv, &c);
-    sb_log("relaunch: 0x%x", (unsigned)rc);
-    return rc < 0 ? -1 : 0;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in to;
+    memset(&to, 0, sizeof(to));
+    to.sin_family = AF_INET;
+    to.sin_addr.s_addr = htonl(0x7f000001u); /* 127.0.0.1 */
+    to.sin_port = htons(9021);
+    int ok = connect(fd, (struct sockaddr *)&to, sizeof(to)) == 0 && send_all_fd(fd, g_launch_elf, sizeof(g_launch_elf)) == 0;
+    if (ok) (void)shutdown(fd, SHUT_WR);
+    close(fd);
+    sb_log("relaunch: %s", ok ? "asked for" : "no ELF loader on port 9021");
+    return ok ? 0 : -1;
 }
 #endif
 

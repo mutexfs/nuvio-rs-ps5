@@ -5,6 +5,7 @@ previews/
 *.log
 *.elf
 /streambuf/cacert.pem
+/streambuf/launch_elf.h
 /usenet/cacert.pem
 __pycache__/
 *.pyc
