@@ -36,6 +36,7 @@
 #include <libavutil/dovi_meta.h>
 #include <libavutil/log.h>
 #include <libavutil/mem.h>
+#include <libavutil/opt.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 
@@ -1540,6 +1541,45 @@ static int vq_full(void) { return g_vq.count >= g_vq.max_packets || g_vq.bytes >
 #include "bs_packer.h"
 #include "nuvio_bitstream.inc"
 
+/* 5.1 and 7.1 in stereo. swresample makes room for the case that every speaker is
+ * at full volume at once, and that costs a 5.1 film 7.7 dB, all the time. Here the sound keeps
+ * its level, and only the moments that really are too loud are turned down. */
+#define MIX_FRAMES 8192
+#define MIX_AHEAD  96                  /* 2 ms: known before it is played */
+#define MIX_TOP    0.98f
+#define MIX_FALL   (1.0f / MIX_AHEAD)  /* so it is turned down in time */
+#define MIX_RISE   (1.0f / 14400.0f)   /* 0.3 s to come back */
+
+typedef struct {
+    float now;
+    float sound[(MIX_AHEAD + MIX_FRAMES) * 2]; /* the first MIX_AHEAD are from the time before */
+    float gain[MIX_AHEAD + MIX_FRAMES];
+} MixLimit;
+
+static void mix_reset(MixLimit *m) {
+    m->now = 1.0f;
+    for (int i = 0; i < MIX_AHEAD; i++) m->sound[2 * i] = m->sound[2 * i + 1] = 0.0f, m->gain[i] = 1.0f;
+}
+
+/* n new frames are in m->sound + 2 * MIX_AHEAD; gives as many, 2 ms later, for bsp_dither(). */
+static void mix_limit(MixLimit *m, int n, float *out) {
+    const float *in = m->sound;
+    float *g = m->gain;
+    for (int i = MIX_AHEAD; i < MIX_AHEAD + n; i++) {
+        float l = in[2 * i] < 0 ? -in[2 * i] : in[2 * i], r = in[2 * i + 1] < 0 ? -in[2 * i + 1] : in[2 * i + 1];
+        float top = l > r ? l : r;
+        m->now += MIX_RISE;
+        if (m->now > 1.0f) m->now = 1.0f;
+        if (top * m->now > MIX_TOP) m->now = MIX_TOP / top;
+        g[i] = m->now;
+    }
+    for (int i = MIX_AHEAD + n - 2; i >= 0; i--)
+        if (g[i] > g[i + 1] + MIX_FALL) g[i] = g[i + 1] + MIX_FALL;
+    for (int i = 0; i < 2 * n; i++) out[i] = in[i] * g[i / 2];
+    memmove(m->sound, m->sound + 2 * n, MIX_AHEAD * 2 * sizeof(float));
+    memmove(m->gain, m->gain + n, MIX_AHEAD * sizeof(float));
+}
+
 /* ---- Thread 2: Audio Decode + libSceAudioOut (Master Clock) ---- */
 static void *audio_thread_fn(void *arg) {
     (void)arg;
@@ -1551,7 +1591,9 @@ static void *audio_thread_fn(void *arg) {
     float   *wide     = (float *)calloc(8192 * 2, sizeof(float));
     int16_t *pcm_ring = (int16_t *)calloc(8192 * 2, sizeof(int16_t));
     int16_t *silence  = (int16_t *)calloc(AUDIO_BLK_SAMPLES * 2, sizeof(int16_t));
-    if (!wide || !pcm_ring || !silence) {
+    MixLimit *mix     = (MixLimit *)malloc(sizeof(MixLimit));
+    if (!wide || !pcm_ring || !silence || !mix) {
+        free(mix);
         free(wide);
         free(pcm_ring);
         free(silence);
@@ -1647,7 +1689,8 @@ static void *audio_thread_fn(void *arg) {
             else usleep(42000);
             if (my_serial != g_seek_serial) continue;
             played_samples += AUDIO_BLK_SAMPLES;
-            g_audio_clock_us = base_audio_pts_us + (played_samples * 1000000LL) / 48000LL;
+            audio_clock_step(base_audio_pts_us + (played_samples * 1000000LL) / 48000LL,
+                             AUDIO_BLK_SAMPLES * 1000000LL / 48000LL);
             g_last_pos_us = g_audio_clock_us;
             continue;
         }
@@ -1673,7 +1716,8 @@ static void *audio_thread_fn(void *arg) {
             if (base_audio_pts_us < 0 && g_audio_clock_valid) { base_audio_pts_us = g_audio_clock_us; played_samples = 0; }
             if (base_audio_pts_us >= 0) {
                 played_samples += AUDIO_BLK_SAMPLES;
-                g_audio_clock_us = base_audio_pts_us + (played_samples * 1000000LL) / 48000LL;
+                audio_clock_step(base_audio_pts_us + (played_samples * 1000000LL) / 48000LL,
+                                 AUDIO_BLK_SAMPLES * 1000000LL / 48000LL);
                 g_last_pos_us = g_audio_clock_us;
             }
             continue;
@@ -1710,8 +1754,10 @@ static void *audio_thread_fn(void *arg) {
                 if (!swr || swr_sr != frm->sample_rate || swr_fmt != frm->format || swr_ch != in_ch) {
                     if (swr) swr_free(&swr);
                     AVChannelLayout out_ch = AV_CHANNEL_LAYOUT_STEREO;
-                    swr = bsp_swr_open(&out_ch, &frm->ch_layout, frm->format, frm->sample_rate, &swr_fine);
+                    swr = bsp_swr_open(&out_ch, &frm->ch_layout, frm->format, frm->sample_rate,
+                                       in_ch > 2 ? 1000.0f : 1.0f, &swr_fine);
                     if (swr) {
+                        mix_reset(mix);
                         swr_sr = frm->sample_rate;
                         swr_fmt = frm->format;
                         swr_ch = in_ch;
@@ -1727,9 +1773,10 @@ static void *audio_thread_fn(void *arg) {
                 int space = 8192 - pcm_frames;
                 if (space > 0) {
                     int16_t *dst = pcm_ring + pcm_frames * 2;
-                    uint8_t *dst_ptr = swr_fine ? (uint8_t *)wide : (uint8_t *)dst;
+                    uint8_t *dst_ptr = in_ch > 2 ? (uint8_t *)(mix->sound + 2 * MIX_AHEAD) : swr_fine ? (uint8_t *)wide : (uint8_t *)dst;
                     const uint8_t **src = (const uint8_t **)frm->extended_data;
                     int out_n = swr_convert(swr, &dst_ptr, space, src, frm->nb_samples);
+                    if (out_n > 0 && in_ch > 2) mix_limit(mix, out_n, wide);
                     if (out_n > 0 && swr_fine) bsp_dither(&dither, wide, dst, out_n, 2);
                     if (out_n > 0) pcm_frames += out_n;
                 }
@@ -1740,6 +1787,7 @@ static void *audio_thread_fn(void *arg) {
     }
 
     if (swr) swr_free(&swr);
+    free(mix);
     free(wide);
     free(pcm_ring);
     free(silence);

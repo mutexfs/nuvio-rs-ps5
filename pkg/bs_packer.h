@@ -50,8 +50,9 @@ int  bsp_frame(BsPacker *p, const AVFrame *frm);
 void bsp_consume(BsPacker *p, size_t n);
 
 /* A converter to 48 kHz for a 16-bit port. *fine = 0: it gives S16, the source has
- * no more than that. *fine = 1: it gives float, for bsp_dither(). NULL = failed. */
-struct SwrContext *bsp_swr_open(const AVChannelLayout *to, const AVChannelLayout *from, int fmt, int rate, int *fine);
+ * no more than that. *fine = 1: it gives float, for bsp_dither(). NULL = failed.
+ * top = 1: never louder than full scale. More: always float, the caller keeps it in bounds. */
+struct SwrContext *bsp_swr_open(const AVChannelLayout *to, const AVChannelLayout *from, int fmt, int rate, float top, int *fine);
 /* Float to S16 with dither, interleaved, at most 8 channels. */
 void bsp_dither(BsDither *d, const float *in, int16_t *out, int frames, int channels);
 

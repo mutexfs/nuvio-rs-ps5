@@ -191,14 +191,14 @@ static int pcm_layout(AVChannelLayout *l, const AVFrame *frm) {
     return 0;
 }
 
-struct SwrContext *bsp_swr_open(const AVChannelLayout *to, const AVChannelLayout *from, int fmt, int rate, int *fine) {
+struct SwrContext *bsp_swr_open(const AVChannelLayout *to, const AVChannelLayout *from, int fmt, int rate, float top, int *fine) {
     struct SwrContext *s = NULL;
-    *fine = av_get_bytes_per_sample((enum AVSampleFormat)fmt) > 2;
+    *fine = top > 1.0f || av_get_bytes_per_sample((enum AVSampleFormat)fmt) > 2;
     if (swr_alloc_set_opts2(&s, to, *fine ? AV_SAMPLE_FMT_FLT : AV_SAMPLE_FMT_S16, 48000,
                             from, (enum AVSampleFormat)fmt, rate, 0, NULL) < 0) return NULL;
-    /* Mixing down to fewer channels must not get louder than full scale. swr sees to
-     * that by itself for S16, for float it has to be told. */
-    if ((*fine && av_opt_set_double(s, "rematrix_maxval", 1.0, 0) < 0) || swr_init(s) < 0) swr_free(&s);
+    /* How loud mixing down to fewer channels may get. For S16 swr keeps it to full
+     * scale by itself, for float it has to be told. */
+    if ((*fine && av_opt_set_double(s, "rematrix_maxval", top, 0) < 0) || swr_init(s) < 0) swr_free(&s);
     return s;
 }
 
@@ -227,7 +227,7 @@ static int pcm_frame(BsPacker *p, const AVFrame *frm) {
         if (p->swr) swr_free(&p->swr);
         AVChannelLayout in = {0}, to = AV_CHANNEL_LAYOUT_7POINT1;
         int rc = pcm_layout(&in, frm);
-        if (rc >= 0) p->swr = bsp_swr_open(&to, &in, frm->format, frm->sample_rate, &p->fine);
+        if (rc >= 0) p->swr = bsp_swr_open(&to, &in, frm->format, frm->sample_rate, 1.0f, &p->fine);
         av_channel_layout_uninit(&in);
         if (!p->swr) return -1;
         p->in_rate = frm->sample_rate;
