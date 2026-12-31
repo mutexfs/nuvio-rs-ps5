@@ -41,7 +41,7 @@ have a look before you trust it.
   (with Atmos) for a receiver.
 - **Subtitles**: text, Blu-ray and DVD pictures, and add-ons, with your own font, size, colour and background.
 - **Updates itself**: a banner tells you when a new version is out, and one button installs it.
-- **Extras**: pictures while you look for a place in a film, chapters, trailers inside the app, skip intro, next
+- **Extras**: scrubbing previews, chapters, trailers inside the app, skip intro, next
   episode, what else an actor is in, and the source and tracks you picked last time.
 
 ## What you need

@@ -5909,15 +5909,15 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
         let kx = knob_x.saturating_sub(11).clamp(0, lw() - 22);
         ov_rounded(fb, kx, bar_y - 7, 22, 22, 11, 0xFFFF_FFFF);
         if osd.scrubbing {
-            // Target time in a bubble over the knob.
+            // Target time in a bubble, above the title so that it never covers it.
             let tw = text_width_px(osd.position_text, 30.0, WEIGHT_SEMIBOLD);
             let bw = tw + 44;
             let bx = (left + fill_w).saturating_sub(bw / 2).clamp(left, right - bw);
             if let Some(p) = &osd.preview {
-                draw_preview(fb, p, left + fill_w, left, right, head - 14);
+                draw_preview(fb, p, left + fill_w, left, right, head - 84);
             }
-            ov_rounded(fb, bx, bar_y - 80, bw, 56, 16, 0xF2FF_FFFF);
-            draw_text_weight(fb, bx + 22, bar_y - 72, osd.position_text, 30.0, 0xFF10_1012, WEIGHT_SEMIBOLD);
+            ov_rounded(fb, bx, head - 72, bw, 56, 16, 0xF2FF_FFFF);
+            draw_text_weight(fb, bx + 22, head - 64, osd.position_text, 30.0, 0xFF10_1012, WEIGHT_SEMIBOLD);
         }
         // Times
         draw_text_shadow_weight(fb, left, bar_y + 20, osd.position_text, 28.0, C_WHITE, WEIGHT_MEDIUM, 1);

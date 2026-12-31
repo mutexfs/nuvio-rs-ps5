@@ -2,7 +2,7 @@
 
 ## 0.15.0
 
-- Pictures while you look for a place: hold Left or Right in a film and a small picture shows where the bar is. Cross goes
+- Scrubbing previews: hold Left or Right in a film and a small picture shows the scene at that place. Cross goes
   there, Circle cancels. A short press still jumps at once. It has its own connection and never slows the film down. Not
   for .ts and .m2ts files.
 - Sharper menus on a 4K TV. The menus are drawn at 1080p and were simply stretched; now edges and letters stay sharp.
