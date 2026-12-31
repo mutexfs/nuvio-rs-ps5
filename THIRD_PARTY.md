@@ -7,7 +7,7 @@ Nuvio RS as a whole is GPL-3.0-or-later. These parts come from others.
 | Part | Where | Licence |
 |---|---|---|
 | [Nuvio TV](https://github.com/NuvioMedia/NuvioTV) | Screens, rules and texts translated from Kotlin to Rust in `src/`; logo and icons in `pkg/assets` and `sce_sys/icon0.png` | GPL-3.0 |
-| [EVO Player](https://github.com/sainsaji/EVO-PLAYER-PS5) by sainsaji, a fork of [ProsperoPlayer](https://github.com/KINGDKAK/ProsperoPlayer) | `pkg/evo-ref`: hardware decoding, graphics and shaders. Unchanged, except `evo_agc_runtime.c`, `evo_agc_runtime.h` and `evo_vdec_native.c`, which were changed for Nuvio RS in December 2026. Its notice: `pkg/evo-ref/NOTICE` | GPL-3.0 |
+| [EVO Player](https://github.com/sainsaji/EVO-PLAYER-PS5) by sainsaji, a fork of [ProsperoPlayer](https://github.com/KINGDKAK/ProsperoPlayer) | `pkg/evo-ref`: hardware decoding, graphics and shaders. Unchanged, except `evo_agc_runtime.c`, `evo_agc_runtime.h` and `evo_vdec_native.c`, which were changed for Nuvio RS in December 2026. The `video_yuv_*` shaders include the dither from EVO Player pull request #332. Its notice: `pkg/evo-ref/NOTICE` | GPL-3.0 |
 | Native app tools, © 2026 BlackBearReloaded | `pkg/evo-ref/native-app`, taken over through EVO Player. Also builds `libc.prx`, a clean-room file with no Sony code | GPL-3.0-or-later |
 | Choice between BT.601 and BT.709, from [EVO Player pull request #359](https://github.com/sainsaji/EVO-PLAYER-PS5/pull/359) | `evo_sdr_matrix.h`, `evo_vdec_ffmpeg.c`, `pp_frame.h` and `pp_playback.h` in `pkg/evo-ref` | GPL-3.0 |
 | PS5 tile table from SDL, © 1997-2018 Sam Lantinga | `pkg/evo-ref/SDL_ps5tilemap.inc`, `src/ps5_tilemap.rs` | zlib |
