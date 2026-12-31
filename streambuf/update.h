@@ -41,6 +41,9 @@
 #define UP_MAX_ZIP  (128u * 1024u * 1024u)
 #define UP_MAX_FILE (96u * 1024u * 1024u)
 #define UP_FILES    64
+#ifndef UP_WAIT_S
+#define UP_WAIT_S   20 /* for the app to open */
+#endif
 #define UP_PIECE    (2 * 1024 * 1024)
 
 static pthread_mutex_t g_up_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -50,6 +53,25 @@ static struct {
     int relaunch; /* 1 asked for, 2 a thread sees to it */
     char state[16], version[24], error[24];
 } g_up = { .state = "idle" };
+
+static int g_up_seen; /* the app asked something */
+
+/* The console's own message at the top of the screen. */
+#ifdef UP_TEST_LAUNCH
+static void up_say(const char *text) {
+    FILE *f = fopen(UP_TEST_LAUNCH ".said", "a");
+    if (f) { fprintf(f, "%s\n", text); fclose(f); }
+}
+#else
+int sceKernelSendNotificationRequest(int, void *, size_t, int);
+static void up_say(const char *text) {
+    struct { char head[45], text[3075]; } m;
+    memset(&m, 0, sizeof(m));
+    snprintf(m.text, sizeof(m.text), "%s", text);
+    int rc = sceKernelSendNotificationRequest(0, &m, sizeof(m), 0);
+    sb_log("message: \"%s\" rc=0x%x", text, (unsigned)rc);
+}
+#endif
 
 static void up_set(const char *state, int percent, const char *error) {
     pthread_mutex_lock(&g_up_mu);
@@ -626,10 +648,17 @@ static void *up_relaunch_thread(void *arg) {
     /* Said once: a version that is still the old one does not go round in circles. */
     if (!g_up.busy) snprintf(g_up.state, sizeof(g_up.state), "idle");
     pthread_mutex_unlock(&g_up_mu);
-    if (!g_stop) (void)up_launch();
+    __atomic_store_n(&g_up_seen, 0, __ATOMIC_RELAXED);
+    int sent = !g_stop && up_launch() == 0;
     pthread_mutex_lock(&g_up_mu);
     g_up.relaunch = 0;
     pthread_mutex_unlock(&g_up_mu);
+    /* An app that is open says so within a few seconds, or replaces this helper. */
+    for (int i = 0; sent && i < UP_WAIT_S * 5 && !g_stop && !__atomic_load_n(&g_up_seen, __ATOMIC_RELAXED); i++) {
+        struct timespec w = { 0, 200000000L };
+        nanosleep(&w, NULL);
+    }
+    if (!g_stop && !__atomic_load_n(&g_up_seen, __ATOMIC_RELAXED)) up_say("Nuvio RS could not open by itself. Please open it yourself.");
     return NULL;
 }
 
@@ -685,8 +714,9 @@ static void handle_relaunch(int cfd, const char *method) {
     else send_json(cfd, 500, "Error", "{\"error\":\"not possible\"}");
     if (ok) up_hold(cfd);
     pthread_mutex_lock(&g_up_mu);
-    g_up.waiters--;
+    int last = --g_up.waiters == 0 && g_up.relaunch != 0;
     pthread_mutex_unlock(&g_up_mu);
+    if (ok && last && !g_stop) up_say("Nuvio RS is restarting. It opens again by itself.");
     close(cfd);
 }
 

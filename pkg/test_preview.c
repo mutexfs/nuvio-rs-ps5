@@ -48,6 +48,14 @@ static uint32_t px[480 * 270];
 int main(int c, char **v) {
     if (c < 9) return 2;
     av_log_set_level(AV_LOG_FATAL);
+    /* Turned off: nothing starts and nothing is asked for. */
+    int64_t off = 0;
+    nuvio_preview_ahead(-1);
+    preview_film("127.0.0.1", atoi(v[1]), v[2], atoll(v[3]), atoi(v[4]), atoi(v[5]), atoi(v[6]));
+    nuvio_preview_want(5000);
+    if (g_pv.running || nuvio_preview_find(5000, &off) != -1) { printf("not off\n"); return 3; }
+    preview_end();
+    nuvio_preview_ahead(0);
     if (getenv("AHEAD")) nuvio_preview_ahead(fine = 1);
     if (getenv("AT")) film_ms = atoll(getenv("AT"));
     preview_film("127.0.0.1", atoi(v[1]), v[2], atoll(v[3]), atoi(v[4]), atoi(v[5]), atoi(v[6]));

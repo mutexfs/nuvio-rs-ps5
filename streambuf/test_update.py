@@ -248,6 +248,14 @@ r, r2 = again(), again(); r.close(); time.sleep(2.5); assert opened() == 5; r2.c
 install(OLD); s, _ = press("0.14.8"); until("ready"); s.close(); until("done"); wait_open(6)
 s = socket.create_connection(("127.0.0.1", 8787)); s.sendall(b"POST /relaunch HTTP/1.1\r\nOrigin: https://evil.example\r\nContent-Length: 0\r\n\r\n"); assert b" 403 " in s.recv(999); s.close(); wait_open(6)
 print("PASS restart after a failure, twice at once, and never unasked")
+# What the console says: that it restarts, and only without a sign of the app to open it by hand.
+said = lambda: open("/tmp/opened.said").read().splitlines()
+time.sleep(2.5); a = len(said()); r = again(); time.sleep(1); assert len(said()) == a; r.close(); time.sleep(1); assert [l for l in said()[a:]] == ["Nuvio RS is restarting. It opens again by itself."], said()[a:]
+wait_open(7); assert len(said()) == a + 2 and "Please open it yourself" in said()[-1], said()[a:]
+a = len(said()); r = again(); r.close()
+while opened() < 8: time.sleep(0.02)
+status(); time.sleep(3); assert len(said()) == a + 1, said()[a:]
+print("PASS messages of the console")
 
 # 6. Two presses, then a new helper is started during the swap.
 install(OLD); offer("0.14.8", good, sign("0.14.8", good))

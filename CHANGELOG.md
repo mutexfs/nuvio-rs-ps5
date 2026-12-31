@@ -34,7 +34,8 @@
   Each part shows as soon as it is there.
 - Chapters: Up or Down while a film plays opens the list, when the file has chapters.
 - "Restart and update" installs a new version and opens Nuvio RS again. The same after changing the picture output.
-  This works from the update after this one on.
+  This works from the update after this one on. A message says that it is restarting, and another one asks you to open it
+  yourself if the console did not let it open.
 - Discover, Search and Library load the next titles and posters before you get to them.
 - Sources in the add-on's own words, with its symbols and flags, so that you see the languages of the sound and the
   subtitles before you open one. The selected source opens to show all of its text. Settings, Layout, "Add-on's own

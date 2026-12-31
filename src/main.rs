@@ -314,6 +314,26 @@ fn start_helpers(fd: c_int) {
     }
 }
 
+/// Closes, and the helper opens it again. Says so first, long enough to be read.
+unsafe fn restart(fd: c_int, pad: c_int, fb: &mut Vec<u32>, images: &mut ImageStore) -> ! {
+    // Without the helper it only closes.
+    let ok = net::relaunch();
+    log_bytes(fd, format!("[nuvio-rs] restart: helper opens it again={}", ok).as_bytes());
+    let say = if ok { "Restarting. Nuvio opens again by itself." } else { "Closing. Please open Nuvio again." };
+    let mut screen = gfx::LoadingScreen::new(None);
+    let t0 = nuvio_now_ms();
+    while nuvio_now_ms() - t0 < 1500 {
+        screen.draw(fb, images, nuvio_now_ms() as u32, say, None);
+        present(fb);
+        ps5_io::usleep(16_000);
+    }
+    nuvio_sfx_stop();
+    if pad >= 0 {
+        ps5_io::scePadClose(pad);
+    }
+    finish_via_system_exit()
+}
+
 /// Opened again before the update was in place: this is still the old version. Waits for
 /// the end, closes, and the helper opens the new one. Goes on when there is nothing to wait for.
 unsafe fn finish_update(fd: c_int) {
@@ -3554,11 +3574,9 @@ fn run_interactive_ui(
                                 }
                             }
                             if action == AppAction::Restart {
-                                // Without the helper it only closes.
-                                let ok = net::relaunch();
-                                log_bytes(fd, format!("[nuvio-rs] restart: helper opens it again={}", ok).as_bytes());
+                                restart(fd, pad_handle, &mut linear_fb, &mut images);
                             }
-                            if matches!(action, AppAction::ExitApp | AppAction::Restart) {
+                            if action == AppAction::ExitApp {
                                 nuvio_sfx_stop();
                                 if pad_handle >= 0 {
                                     ps5_io::scePadClose(pad_handle);

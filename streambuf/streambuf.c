@@ -51,7 +51,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define SB_VERSION        "0.8.8"
+#define SB_VERSION        "0.8.9"
 #define SB_PORT           8787
 #define SB_CHUNK_SIZE     (2u * 1024u * 1024u)   /* 2 MiB aligned chunks */
 #define SB_CACHE_SLOTS    64                     /* 64 * 2 MiB = 128 MiB RAM cache */
@@ -2211,6 +2211,9 @@ static void *handle_client(void *arg) {
         snprintf(query, sizeof(query), "%s", q + 1);
         *q = '\0';
     }
+
+    /* Only the app asks for these: it is open. */
+    if (strcmp(target, "/health") == 0 || strcmp(target, "/update") == 0) __atomic_store_n(&g_up_seen, 1, __ATOMIC_RELAXED);
 
     if (strcmp(target, "/health") == 0) {
         char body[640];
