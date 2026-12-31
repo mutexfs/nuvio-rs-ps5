@@ -982,6 +982,29 @@ static int picture_trc(const pp_frame *f) {
     return f->color_trc > 0 ? f->color_trc : g_stream_color_trc;
 }
 
+/* The stereo port takes 43 ms of sound at a time, so its clock moves in steps of
+ * 43 ms. Pictures that follow those steps come in pairs and then wait. Between two
+ * steps the time since then is added; the average, and so the lip sync, stays. */
+static volatile int64_t g_audio_step_us = 0;  /* 0: small steps, use the clock as it is */
+static volatile int64_t g_audio_ahead_us = 0; /* sound clock minus wall clock */
+
+static void audio_clock_step(int64_t pos_us, int64_t step_us) {
+    int64_t ahead = pos_us - step_us / 2 - now_us(), d = ahead - g_audio_ahead_us;
+    /* The thread does not wake up at exactly the same moment every time. */
+    if (g_audio_step_us == 0 || d > 30000 || d < -30000) g_audio_ahead_us = ahead;
+    else g_audio_ahead_us += d / 8;
+    g_audio_clock_us = pos_us;
+    g_audio_step_us = step_us;
+}
+
+static int64_t audio_clock_smooth(void) {
+    int64_t at = g_audio_clock_us, half = g_audio_step_us / 2;
+    if (half == 0) return at;
+    int64_t t = g_audio_ahead_us + now_us();
+    /* Never further than the sound that was really handed over. */
+    return t < at - half ? at - half : t > at + half ? at + half : t;
+}
+
 static void set_err(const char *msg, int rc) {
     if (rc < 0) {
         char avbuf[128] = {0};
@@ -1005,6 +1028,7 @@ void nuvio_player_set_paused(int paused) {
 
 static void reset_clocks_for_pos(int64_t pos_us) {
     g_audio_clock_us = pos_us;
+    g_audio_step_us = 0;
     g_video_clock_us = pos_us;
     g_last_pos_us = pos_us;
     g_audio_clock_valid = 0;
@@ -1543,7 +1567,8 @@ static void *audio_thread_fn(void *arg) {
             if (my_serial != g_seek_serial) continue;
             played_samples += AUDIO_BLK_SAMPLES;
             if (base_audio_pts_us >= 0) {
-                g_audio_clock_us = base_audio_pts_us + (played_samples * 1000000LL) / 48000LL;
+                audio_clock_step(base_audio_pts_us + (played_samples * 1000000LL) / 48000LL,
+                                 AUDIO_BLK_SAMPLES * 1000000LL / 48000LL);
                 g_last_pos_us = g_audio_clock_us;
                 g_audio_clock_valid = 1;
             }
@@ -2744,7 +2769,7 @@ int nuvio_player_present_tick(const uint32_t *osd_argb, int osd_w, int osd_h, in
         int using_audio = (g_has_audio && g_audio_clock_valid && g_v_discard_until_us < 0 &&
                            (now - g_settle_wall_us) > 350000LL);
         if (using_audio) {
-            master_us = g_audio_clock_us;
+            master_us = audio_clock_smooth();
         } else {
             if (g_wall_anchor_pts_us < 0) {
                 g_wall_anchor_pts_us = fpts;

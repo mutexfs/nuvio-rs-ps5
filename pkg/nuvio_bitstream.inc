@@ -245,6 +245,7 @@ static void bs_play(void) {
             if (!wall_from) wall_from = wall_to;
             if (base_us >= 0) {
                 int64_t t = base_us + played * 1000000LL / bytes_per_s - (int64_t)g_bs_delay_ms * 1000;
+                g_audio_step_us = 0; /* 5 ms at a time: smooth enough */
                 g_audio_clock_us = t > 0 ? t : 0;
                 g_last_pos_us = g_audio_clock_us;
                 g_audio_clock_valid = 1;
