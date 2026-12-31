@@ -10,7 +10,8 @@
  * Endpoints:
  *   GET  /health
  *   GET  /proxy?url=https%3A%2F%2F...&conns=6   (supports HEAD & Range: bytes=a-b)
- *        &peek=1: a look at another place, up to 4 MiB. The reader's own downloads go on.
+ *        &peek=1: a look at another place, up to 4 MiB. The reader's own downloads go on, and
+ *                 both together keep to `conns`. peek=2: only while the reader downloads nothing.
  *   POST /shutdown
  */
 #define _POSIX_C_SOURCE 200809L
@@ -49,7 +50,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define SB_VERSION        "0.8.4"
+#define SB_VERSION        "0.8.6"
 #define SB_PORT           8787
 #define SB_CHUNK_SIZE     (2u * 1024u * 1024u)   /* 2 MiB aligned chunks */
 #define SB_CACHE_SLOTS    64                     /* 64 * 2 MiB = 128 MiB RAM cache */
@@ -1190,6 +1191,7 @@ static pthread_mutex_t g_lane_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_lane_cv = PTHREAD_COND_INITIALIZER;
 static int g_lane_max = SB_DEFAULT_CONNS;
 static int g_lane_busy = 0;
+static int g_peeks = 0; /* looks at other places, part of g_lane_busy */
 static const FetchJob *g_lane_wait[SB_LANE_WAITERS];
 /* Under g_cache_mu. */
 static volatile uint64_t g_jump = 0;
@@ -1461,10 +1463,40 @@ static void peek_progress(Sink *k, size_t have) {
     p->sent = have;
 }
 
-/* The rest is read even when nobody listens any more: it is short, and it keeps the connection. */
-static int peek_drop(Sink *k, size_t left) { (void)k; (void)left; return g_stop; }
+/* A short rest is read even when nobody listens any more: it keeps the connection. */
+static int peek_drop(Sink *k, size_t left) { return g_stop || (((Peek *)k)->gone && left > 1024 * 1024); }
 
-static void serve_peek(int cfd, const ParsedUrl *u, int64_t pos, int64_t end) {
+/* A look counts as one of the connections. `idle`: only when the reader needs none. 0 when it may go on. */
+static int peek_enter(int idle) {
+    int64_t waited = 0;
+    pthread_mutex_lock(&g_lane_mu);
+    for (;;) {
+        int waiting = 0;
+        for (int i = 0; idle && i < SB_LANE_WAITERS; i++) waiting += g_lane_wait[i] != NULL;
+        if (g_peeks == 0 && (idle ? g_lane_busy == 0 && !waiting : g_lane_busy < g_lane_max)) break;
+        if (g_stop || waited >= (idle ? 2500 : 8000)) { pthread_mutex_unlock(&g_lane_mu); return -1; }
+        pthread_mutex_unlock(&g_lane_mu);
+        struct timespec ts = {0, 10000000L};
+        nanosleep(&ts, NULL);
+        waited += 10;
+        pthread_mutex_lock(&g_lane_mu);
+    }
+    g_peeks++;
+    g_lane_busy++;
+    pthread_mutex_unlock(&g_lane_mu);
+    return 0;
+}
+
+static void peek_leave(void) {
+    pthread_mutex_lock(&g_lane_mu);
+    g_peeks--;
+    g_lane_busy--;
+    pthread_cond_broadcast(&g_lane_cv);
+    pthread_mutex_unlock(&g_lane_mu);
+}
+
+/* `idle`: it has its line already, and a server that refuses is not asked a second time. */
+static void serve_peek(int cfd, const ParsedUrl *u, int64_t pos, int64_t end, int idle) {
     Peek p;
     memset(&p, 0, sizeof(p));
     p.buf = (uint8_t *)malloc((size_t)(end - pos + 1));
@@ -1490,7 +1522,14 @@ static void serve_peek(int cfd, const ParsedUrl *u, int64_t pos, int64_t end) {
         p.sink.drop = peek_drop;
         p.cfd = cfd;
         p.len = (size_t)(end - pos + 1);
-        if (fetch_range(u, pos, end, &p.sink) != 0) sb_log("peek failed host=%s", u->host);
+        size_t got = 0;
+        int rc = -1;
+        if (idle) rc = fetch_once(u, pos, end, &p.sink, &got, 0);
+        else if (peek_enter(0) == 0) {
+            rc = fetch_range(u, pos, end, &p.sink);
+            peek_leave();
+        }
+        if (rc != 0) sb_log("peek failed host=%s", u->host);
     }
     free(p.buf);
 }
@@ -2368,9 +2407,16 @@ static void *handle_client(void *arg) {
     }
     if (r_end >= meta.total_size) r_end = meta.total_size - 1;
     char peek[8];
-    int is_peek = is_partial && get_query_param(query, "peek", peek, sizeof(peek)) == 0 && peek[0] == '1';
+    int is_peek = is_partial && get_query_param(query, "peek", peek, sizeof(peek)) == 0 && (peek[0] == '1' || peek[0] == '2');
+    int is_idle = is_peek && peek[0] == '2';
     if (is_peek && r_end - r_start >= SB_PEEK_MAX) r_end = r_start + SB_PEEK_MAX - 1;
     int64_t content_len = r_end - r_start + 1;
+
+    if (is_idle && peek_enter(1) != 0) {
+        send_json(cfd, 503, "Busy", "{\"error\":\"the reader goes first\"}");
+        close(cfd);
+        return NULL;
+    }
 
     char resp[1024];
     int n;
@@ -2394,12 +2440,14 @@ static void *handle_client(void *arg) {
             meta.content_type, (long long)content_len);
     }
     if (send_all_fd(cfd, resp, (size_t)n) != 0 || strcmp(method, "HEAD") == 0) {
+        if (is_idle) peek_leave();
         close(cfd);
         return NULL;
     }
 
     if (is_peek) {
-        serve_peek(cfd, &fetch_u, r_start, r_end);
+        serve_peek(cfd, &fetch_u, r_start, r_end, is_idle);
+        if (is_idle) peek_leave();
         close(cfd);
         return NULL;
     }

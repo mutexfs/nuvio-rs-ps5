@@ -298,6 +298,7 @@ pub enum SettingId {
     SkipIntro,
     NextSource,
     StartLast,
+    PreviewsAhead,
     Share,
     PreferDv,
     Hdr,
@@ -801,6 +802,7 @@ pub struct AppState {
     pub sub_color_idx: usize,
     pub settings_autoplay: bool,
     pub settings_skip: bool,
+    pub previews_ahead: bool,
     /// A source that does not start: go on with the next one.
     pub settings_next_source: bool,
     /// Play goes on with the source used last instead of waiting for a choice.
@@ -1001,6 +1003,7 @@ impl AppState {
             sub_color_idx: 0,
             settings_autoplay: false,
             settings_skip: true,
+            previews_ahead: false,
             settings_next_source: true,
             settings_start_last: false,
             auto_source: false,
@@ -3493,6 +3496,7 @@ impl AppState {
                 row(Id::SkipIntro, Toggle(self.settings_skip), "Skip Intro", "A button to skip intros, recaps and credits. Asks introdb.app by title", none()),
                 row(Id::NextSource, Toggle(self.settings_next_source), "Try the next source", "Tries up to four more when a source does not start", none()),
                 row(Id::StartLast, Toggle(self.settings_start_last), "Start the last source", "Play goes on with the source used last. Circle stops it", none()),
+                row(Id::PreviewsAhead, Toggle(self.previews_ahead), "Load previews ahead", "Scrubbing previews are ready sooner. Downloads 100 MB to 1 GB more per film", none()),
                 row(Id::AudioLang, Choice, "Preferred audio language", "Used when the file has a matching track", lang(self.settings_audio_lang, "File default")),
                 row(Id::AudioOutput, Choice, "Sound output", AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].1, String::from(AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].0)),
                 row(Id::AudioDelay, Slider, "Receiver delay", "Raise it when the sound comes later than the picture. Not used for stereo", format!("{} ms", self.audio_delay * AUDIO_DELAY_STEP_MS)),
@@ -3641,6 +3645,7 @@ impl AppState {
             }
             SettingId::Sort => self.toggle_sort(),
             SettingId::AutoplayNext => self.settings_autoplay = !self.settings_autoplay,
+            SettingId::PreviewsAhead => self.previews_ahead = !self.previews_ahead,
             SettingId::SkipIntro => self.settings_skip = !self.settings_skip,
             SettingId::NextSource => self.settings_next_source = !self.settings_next_source,
             SettingId::StartLast => self.settings_start_last = !self.settings_start_last,
@@ -3726,6 +3731,7 @@ impl AppState {
             ("sub_shadow", json::boolean(self.sub_style.shadow_offset_px > 0)),
             ("sort", json::s(self.sort_order.label())),
             ("autoplay_next", json::boolean(self.settings_autoplay)),
+            ("previews_ahead", json::boolean(self.previews_ahead)),
             ("skip_intro", json::boolean(self.settings_skip)),
             ("next_source", json::boolean(self.settings_next_source)),
             ("start_last", json::boolean(self.settings_start_last)),
@@ -3808,6 +3814,7 @@ impl AppState {
         self.sub_style.shadow_offset_px = if flag("sub_shadow", true) { 2 } else { 0 };
         self.settings_autoplay = flag("autoplay_next", self.settings_autoplay);
         self.settings_skip = flag("skip_intro", true);
+        self.previews_ahead = flag("previews_ahead", false);
         self.settings_next_source = flag("next_source", true);
         self.settings_start_last = flag("start_last", false);
         // Up to 0.14.6 this was "share" and off unless turned on. Who had it off is told once.

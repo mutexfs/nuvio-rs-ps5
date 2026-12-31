@@ -1,7 +1,7 @@
 """The pictures over the bar, with real files of every kind (Docker, see test_preview.sh).
 
 Every test film changes its colour every ten seconds, so the right picture can be told by its colour."""
-import http.server, os, re, socketserver, subprocess, threading
+import http.server, os, re, shutil, socketserver, subprocess, threading, time
 
 D = "/tmp/films"
 os.makedirs(D, exist_ok=True)
@@ -17,6 +17,9 @@ def film(name, size, *opts, vf="null"):
 
 
 ASKED = []
+NOW, MOST = [0], [0]
+BUSY = [0]
+LOCK = threading.Lock()
 
 
 class Web(http.server.BaseHTTPRequestHandler):
@@ -26,10 +29,20 @@ class Web(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         path, _, q = self.path.partition("?")
+        path = path.replace("/proxy", "")
         body = open(D + path, "rb").read()
         a, b = self.headers["Range"].split("=")[1].split("-")
         a, b = int(a), min(int(b), len(body) - 1)
-        assert q == "peek=1", self.path
+        assert q in ("peek=1", "peek=2") or q.endswith(("&peek=1", "&peek=2")), self.path
+        if q.endswith("peek=2") and BUSY[0] > 0:
+            BUSY[0] -= 1
+            self.send_response(503); self.send_header("Content-Length", "0"); self.end_headers(); return
+        with LOCK: NOW[0] += 1; MOST[0] = max(MOST[0], NOW[0])
+        try: self.answer(path, body, a, b)
+        finally:
+            with LOCK: NOW[0] -= 1
+
+    def answer(self, path, body, a, b):
         ASKED.append(b - a + 1)
         if path.startswith("/gone"):
             self.send_response(502); self.send_header("Content-Length", "0"); self.end_headers(); return
@@ -45,9 +58,11 @@ class Server(socketserver.ThreadingTCPServer):
 threading.Thread(target=Server(("127.0.0.1", 9700), Web).serve_forever, daemon=True).start()
 
 
-def run(name, *places, trc=2, dv5=0, stream=0):
-    ASKED.clear()
-    r = subprocess.run(["/tmp/tp", "9700", "/" + name, str(os.path.getsize(f"{D}/{name}")), str(stream), str(trc), str(dv5), f"/tmp/{name}.ppm", *map(str, places)], capture_output=True, text=True, timeout=120)
+def run(name, *places, trc=2, dv5=0, stream=0, web=False, keep=False, **env):
+    ASKED.clear(); MOST[0] = 0
+    if not keep: shutil.rmtree("/tmp/scrub", ignore_errors=True)
+    r = subprocess.run(["/tmp/tp", "9700", ("/proxy/" if web else "/") + name + ("?conns=6" if web else ""), str(os.path.getsize(f"{D}/{name}")), str(stream), str(trc), str(dv5), f"/tmp/{name}.ppm", *map(str, places)], capture_output=True, text=True, timeout=120, env={**os.environ, **{k: str(v) for k, v in env.items()}})
+    run.out = r.stdout
     bad = [l for l in r.stderr.splitlines() if "ERROR" in l or "runtime error" in l or "WARNING: Thread" in l]
     assert r.returncode == 0 and not bad, r.stderr[-3000:]
     return [dict(at=int(m[0]), id=int(m[1]), w=int(m[2]), h=int(m[3]), rgb=tuple(map(int, m[4:7])), ms=int(m[7])) for m in re.findall(r"(\d+) id=(-?\d+) (\d+)x(\d+) rgb=(\d+),(\d+),(\d+) ms=(\d+)", r.stdout)], r.stderr
@@ -108,4 +123,32 @@ open(f"{D}/junk.mkv", "wb").write(os.urandom(3000000))
 rows, err = run("junk.mkv", 35000)
 assert rows[0]["id"] == -1, rows
 print("PASS broken files and servers")
+
+# Collected while the film plays: all of it is there, also the next time, and one request at a time for the web.
+for web in (False, True):
+    rows, err = run("hevc10.mkv", "filled", "sweep", *PLACES, web=web, AHEAD=1, AT=30000)
+    got = int(re.search(r"filled pics=(\d+) fill=0 off=0", run.out)[1]); right(rows)
+    assert got >= 6 and "sweep seen=11 of=11" in run.out, (run.out, err)
+    most = MOST[0]; assert most == 1 if web else 1 <= most <= 3, ("web asks one at a time", most)
+    rows, err = run("hevc10.mkv", "sweep", 30000, web=web, keep=True)
+    assert "pictures from the last time" in err and "sweep seen=11 of=11" in run.out, (run.out, err)
+    print("PASS collected ahead, web" if web else "PASS collected ahead", got, "pictures, most at once", most)
+# A half written file, and one that is only noise.
+f = [x for x in os.listdir("/tmp/scrub")][0]; raw = open("/tmp/scrub/" + f, "rb").read()
+for bad in (raw[:len(raw) * 2 // 3], os.urandom(50000), b"", raw[:100] + b"x" + raw[101:]):
+    open("/tmp/scrub/" + f, "wb").write(bad); rows, err = run("hevc10.mkv", 5000, 25000, web=True, keep=True); right(rows)
+# Only so many films are kept.
+for i in range(15): open(f"/tmp/scrub/{i:x}-0-2.pv1", "wb").close(); os.utime(f"/tmp/scrub/{i:x}-0-2.pv1", (i + 1, i + 1))
+run("hevc10.mkv", 5000, web=True, keep=True); assert len(os.listdir("/tmp/scrub")) in (9, 10) and "0-0-2.pv1" not in os.listdir("/tmp/scrub")
+# The film needs its line: wait, do not give up. A server that refuses is asked twice and never again.
+BUSY[0] = 2; rows, err = run("h264.mkv", "filled", 5000, web=True, AHEAD=1); right(rows); BUSY[0] = 0; assert "stopped" not in err, err
+# In a big file the list of places is far away from everything else. It must not be lost while the film needs its line.
+film("big.mkv", "1280x720", "-colorspace", "bt709", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "pcm_s24le", "-ac", "8", vf="scale=out_color_matrix=bt709:out_range=tv")
+assert os.path.getsize(D + "/big.mkv") > 50_000_000
+for n in (1, 2, 5):
+    BUSY[0] = n; rows, err = run("big.mkv", "filled", *PLACES, web=True, AHEAD=1); right(rows); assert BUSY[0] == 0 and "off=0" in run.out and "stopped" not in err, (run.out, err)
+    BUSY[0] = n; rows, err = run("big.mkv", *PLACES, web=True, AHEAD=1); right(rows)
+print("PASS a big file while the film needs its line")
+rows, err = run("gone.mkv", "filled", web=True, AHEAD=1); assert len(ASKED) == 2 and "stopped after two" in err, (ASKED, err)
+print("PASS kept pictures, a busy line and a server that refuses")
 print("ALL PREVIEW TESTS PASSED")

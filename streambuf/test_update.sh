@@ -15,4 +15,4 @@ python3 -c "d=open('/tmp/k/pub.der','rb').read(); open('/tmp/k/key.h','w').write
 gcc -std=gnu11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -D_GNU_SOURCE -DMBEDTLS_NO_PLATFORM_ENTROPY -I/tmp/m/include -I/work \
   -DUP_BASE='"http://127.0.0.1:9500/"' -DUP_LINK='"/data/mount.lnk"' -DUP_KEY_FILE='"/tmp/k/key.h"' -DUP_TEST_LAUNCH='"/tmp/opened"' \
   /work/streambuf.c /tmp/m/library/libmbedtls.a /tmp/m/library/libmbedx509.a /tmp/m/library/libmbedcrypto.a -lpthread -o /tmp/sb 2>&1 | grep -E "error|update.h.*warning|undefined" | head -20
-python3 /work/test_update.py && python3 /work/test_links.py && python3 /work/test_start.py && python3 /work/test_fonts.py
+python3 /work/test_update.py && python3 /work/test_links.py && python3 /work/test_start.py && python3 /work/test_fonts.py && python3 /work/test_conns.py

@@ -1993,6 +1993,15 @@ static void *video_thread_fn(void *arg) {
  * ========================================================================= */
 #include "nuvio_preview.inc"
 
+/* Collecting pictures needs a full buffer and a processor that does not decode the film itself. */
+static int pv_film_fine(void) {
+    if (g_vdec_backend != EVO_VDEC_BACKEND_NATIVE || !g_queues_inited || !g_threads_started) return 0;
+    if (g_seek_req || g_refill || g_presented_serial != g_seek_serial) return 0;
+    return g_eof_reached || g_vq.count >= g_vq.max_packets * 3 / 4 || g_vq.bytes >= g_vq.max_bytes * 3 / 4 ||
+           g_aq.count >= g_aq.max_packets * 3 / 4;
+}
+static int64_t pv_film_ms(void) { return g_video_clock_us / 1000; }
+
 void nuvio_player_close(void) {
     preview_end();
     g_last_valid = 0;

@@ -94,7 +94,8 @@ extern "C" {
     fn nuvio_gfx_menu_sharp(on: c_int);
     fn nuvio_preview_want(ms: i64);
     fn nuvio_preview_stop();
-    fn nuvio_preview_take(ms: i64, have: c_int, px: *mut u32, w: *mut c_int, h: *mut c_int) -> c_int;
+    fn nuvio_preview_take(ms: i64, have: c_int, px: *mut u32, w: *mut c_int, h: *mut c_int, exact: *mut c_int) -> c_int;
+    fn nuvio_preview_ahead(on: c_int);
     fn nuvio_player_frame_ready() -> c_int;
     fn nuvio_player_ended() -> c_int;
     fn nuvio_now_ms() -> i64;
@@ -1927,6 +1928,8 @@ struct PlayPrefs {
     look: Look,
     palette: theme::Palette,
     buffer_mb: u16,
+    /// Collect the small pictures for the bar while the film plays.
+    previews_ahead: bool,
     start_buffer_sec: u8,
     audio_lang: usize,
     audio_output: usize,
@@ -2227,6 +2230,7 @@ unsafe fn run_playback_loop(
     log_bytes(fd, format!("[nuvio-rs] player opening: {}", title).as_bytes());
     let fail = |msg: &str| PlayResult { status: format!("Could not play this source: {}", msg), error: format!("Could not play this source: {}", msg), ..PlayResult::default() };
     nuvio_player_set_buffer_mb(prefs.buffer_mb as c_int);
+    nuvio_preview_ahead(prefs.previews_ahead as c_int);
     nuvio_player_set_audio_output(prefs.audio_output as c_int, prefs.audio_delay_ms as c_int);
     nuvio_player_set_hdr(prefs.hdr as c_int, prefs.hdr_peak as c_int);
     nuvio_player_set_duration_hint(prefs.runtime_sec as c_int);
@@ -2774,8 +2778,8 @@ unsafe fn run_playback_loop(
                     look_px.resize(480 * 270, 0);
                 }
                 nuvio_preview_want(to);
-                let (mut w, mut h) = (0, 0);
-                let id = nuvio_preview_take(to, look_id, look_px.as_mut_ptr(), &mut w, &mut h);
+                let (mut w, mut h, mut exact) = (0, 0, 0);
+                let id = nuvio_preview_take(to, look_id, look_px.as_mut_ptr(), &mut w, &mut h, &mut exact);
                 if id > 0 && id != look_id && w > 0 && h > 0 {
                     look_id = id;
                     look_pic = image::Texture::new(w as u32, h as u32, look_px[..(w * h) as usize].to_vec());
@@ -3117,6 +3121,7 @@ fn run_interactive_ui(
                                 look: state.subtitle_look(),
                                 palette: theme::Palette::for_theme(state.theme, state.oled_true_black),
                                 buffer_mb: state.buffer_mb(),
+                                previews_ahead: false,
                                 start_buffer_sec: 0,
                                 audio_lang: 0,
                                 audio_output: state.audio_output,
@@ -3391,6 +3396,7 @@ fn run_interactive_ui(
                                     listed_mb,
                                     runtime_sec: if is_trailer { trailer::seconds() } else if file_from.is_some() { 0 } else { state.current_detail_meta().map_or(0, |m| runtime_secs(&m.runtime)) },
                                     keep: kept,
+                                    previews_ahead: state.previews_ahead && !is_trailer,
                                     title: if file_from.is_none() && state.settings_skip { Some(state.title_ref()) } else { None },
                                     sub_links: if file_from.is_none() {
                                         let t = state.title_ref();
