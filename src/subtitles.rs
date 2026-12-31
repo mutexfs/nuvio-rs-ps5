@@ -36,6 +36,15 @@ impl SubtitleSize {
     }
 }
 
+/// The next step of 10% for the background, and its name.
+pub fn box_step(percent: usize, up: bool) -> usize {
+    if up { (percent + 10).min(100) } else { percent.saturating_sub(10) }
+}
+
+pub fn box_label(percent: usize) -> String {
+    if percent == 0 { String::from("Off") } else { alloc::format!("{}%", percent) }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SubtitleStyle {
     pub color_rgba: u32,       // Crisp white #FFFFFFFF
@@ -65,8 +74,13 @@ impl SubtitleStyle {
         self
     }
 
-    pub fn toggle_bg_box(&mut self) {
-        self.bg_box_opacity = if self.bg_box_opacity == 0 { 160 } else { 0 };
+    /// 0 to 100 percent, 0 is no background.
+    pub fn set_box(&mut self, percent: usize) {
+        self.bg_box_opacity = (percent.min(100) * 255 / 100) as u8;
+    }
+
+    pub fn box_percent(&self) -> usize {
+        (self.bg_box_opacity as usize * 100 + 127) / 255
     }
 }
 

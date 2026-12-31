@@ -36,6 +36,8 @@ extern "C" {
     fn nuvio_font_width_px(utf8: *const u8, px: f32, weight: c_int) -> c_int;
     fn nuvio_font_line_height_px(px: f32) -> c_int;
     fn nuvio_font_has(cp: c_int, weight: c_int) -> c_int;
+    fn nuvio_font_set_own(data: *const u8, len: usize) -> c_int;
+    fn nuvio_font_use_own(on: c_int);
 }
 
 pub const WEIGHT_REGULAR: i32 = 400;
@@ -57,6 +59,31 @@ fn with_cstr<R>(text: &str, f: impl FnOnce(*const u8) -> R) -> R {
         v.push(0);
         f(v.as_ptr())
     }
+}
+
+/// The file the letters of the user's own font are read from.
+static mut OWN: Vec<u8> = Vec::new();
+
+/// A font file for the subtitles; empty means the built-in one. False when it cannot be used.
+#[allow(static_mut_refs)]
+pub fn set_own(file: Vec<u8>) -> bool {
+    unsafe {
+        nuvio_font_set_own(core::ptr::null(), 0);
+        OWN = file;
+        if OWN.is_empty() {
+            return true;
+        }
+        let ok = nuvio_font_set_own(OWN.as_ptr(), OWN.len()) != 0;
+        if !ok {
+            OWN = Vec::new();
+        }
+        ok
+    }
+}
+
+/// While on, text is written in the user's own font. Only subtitles do that.
+pub fn use_own(on: bool) {
+    unsafe { nuvio_font_use_own(on as c_int) }
 }
 
 /// False when it would only be a box.

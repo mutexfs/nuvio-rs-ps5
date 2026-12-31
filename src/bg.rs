@@ -35,6 +35,8 @@ pub enum Slot {
     Sync,
     /// A folder on a connected drive.
     Files,
+    /// Font files for the subtitles.
+    Fonts,
     /// Parts to skip, subtitles outside the video and one such file, for the player.
     Skips,
     Subs,
@@ -66,6 +68,7 @@ pub enum Got {
     LoginStarted(Result<LoginSession, &'static str>),
     LoginStep(LoginStep),
     DebridStep(TokenResult),
+    Fonts(Vec<String>),
     Files(Result<crate::files::Listing, &'static str>),
     Synced(Box<Account>, Result<SyncData, &'static str>),
     /// Something was sent to the account: which ones arrived, and what went wrong.

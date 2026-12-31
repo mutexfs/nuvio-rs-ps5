@@ -1641,13 +1641,36 @@ fn run_tests() {
     st.settings_focus = 1;
     st.handle_key(NavKey::Select);
     assert!(st.oled_true_black);
-    st.settings_focus = 6;
+    st.settings_focus = row(&st, app::SettingId::SubBox);
     st.handle_key(NavKey::Select);
-    assert!(st.sub_style.bg_box_opacity > 0);
-    st.settings_focus = 5;
+    assert_eq!(st.sub_style.bg_box_opacity, 0);
+    for _ in 0..12 { st.handle_key(NavKey::Right); }
+    assert_eq!((st.sub_style.bg_box_opacity, st.focused_setting().unwrap().value.as_str()), (255, "100%"));
+    for _ in 0..6 { st.handle_key(NavKey::Left); }
+    assert_eq!((st.subtitle_look().background, st.subtitle_look().style().bg_box_opacity), (40, 102));
+    let mut other = AppState::new();
+    other.apply_settings_json(st.settings_to_json().as_bytes());
+    assert_eq!(other.sub_style.box_percent(), 40);
+    other.apply_settings_json(br#"{"sub_box":true,"sub_font":"../x.ttf"}"#);
+    assert_eq!((other.sub_style.box_percent(), other.sub_font.as_str(), other.font_load), (60, "", false));
+    // Subtitle font: none yet, then around the list. A font that is gone goes back to the built-in one.
+    st.settings_focus = row(&st, app::SettingId::SubFont);
+    st.handle_key(NavKey::Select);
+    assert!(st.sub_font.is_empty() && !st.toast.is_empty() && !st.font_load);
+    st.fonts = vec!["A b.ttf".into(), "c.otf".into()];
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        st.handle_key(NavKey::Select);
+        seen.push(st.focused_setting().unwrap().value);
+    }
+    assert_eq!((seen, st.font_load), (vec!["A b".to_string(), "c".into(), "Nuvio".into()], true));
+    st.sub_font = "gone.ttf".into();
+    st.handle_key(NavKey::Select);
+    assert!(st.sub_font.is_empty());
+    st.settings_focus = row(&st, app::SettingId::SubColor);
     st.handle_key(NavKey::Select);
     assert_eq!(st.sub_color_idx, 1);
-    st.settings_focus = 7;
+    st.settings_focus = row(&st, app::SettingId::SubShadow);
     st.handle_key(NavKey::Select);
     assert_eq!(st.sub_style.shadow_offset_px, 0);
     st.settings_focus = 4;
@@ -2315,6 +2338,25 @@ fn render_previews() {
         gfx::render_app(&mut fb, &state, &mut images);
         save_png(&format!("/work/previews/settings_subtitles_{}.png", size), &fb);
     }
+    // A font with other letters shows at once that it is used, also in the 4K menus.
+    let own = stdfs::read("/work/pkg/assets/inter_regular.ttf").unwrap();
+    assert!(!font::set_own(own[..own.len() / 2].to_vec()) && !font::set_own(vec![7; 5000]) && !font::set_own(b"OTTO".to_vec()));
+    let wide = |t: &str| { font::use_own(true); let w = gfx::text_px(t, 48.0); font::use_own(false); w };
+    let normal = gfx::text_px("Subtitles", 48.0);
+    if let Ok(other) = stdfs::read(std::env::var("OWN_FONT").unwrap_or_default()) {
+        assert!(font::set_own(other));
+        assert!(wide("Subtitles") != normal && gfx::text_px("Subtitles", 48.0) == normal);
+        let mut film = vec![0xFF30_4050u32; gfx::WIDTH * gfx::HEIGHT];
+        gfx::render_subtitle(&mut film, "\u{645}\u{631}\u{62D}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}\u{60C} \u{644}\u{627} \u{62A}\u{630}\u{647}\u{628} 2026!\nHello world", &state.sub_style.with_preset(subtitles::SubtitleSize(200)), 400);
+        save_png("/work/previews/own_font_film.png", &film);
+    } else {
+        assert!(font::set_own(own));
+        println!("OWN_FONT is not set: only Inter was tried");
+    }
+    state.sub_style.set_box(50);
+    gfx::render_app(&mut fb, &state, &mut images);
+    save_png("/work/previews/settings_subtitles_own_font.png", &fb);
+    assert!(font::set_own(Vec::new()) && wide("Subtitles") == normal);
     state.sub_style = plain;
     for (cat, focus, name) in [
         (0usize, 0usize, "account"),
@@ -2514,7 +2556,7 @@ fn sample_panel() -> panel::Panel {
     for (i, l) in ["Arabic", "Chinese", "Danish", "Finnish", "French", "German", "Greek", "Hebrew", "Spanish"].iter().enumerate() {
         subs.push(t(20 + i as i32, l, "", "", "PGS", false));
     }
-    let look = panel::Look { size: subtitles::SubtitleSize::NORMAL, color: 0, background: false, shadow: true };
+    let look = panel::Look { size: subtitles::SubtitleSize::NORMAL, color: 0, background: 0, shadow: true };
     panel::Panel::new(audio, subs, "English", 0, 0, look)
 }
 

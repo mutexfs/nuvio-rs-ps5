@@ -650,6 +650,48 @@ fn request_files(state: &mut AppState, feeds: &mut Feeds) {
     }));
 }
 
+/// Asks the helper for font files; it also copies them from USB drives.
+fn request_fonts(state: &mut AppState) {
+    state.fonts_dirty = false;
+    bg::cancel(Slot::Fonts);
+    bg::submit(Slot::Fonts, 0, 0, true, Box::new(|| {
+        match net::get(net::STREAMBUF_PORT, "/fonts", &[], 25, 256 * 1024).filter(|r| r.ok()).and_then(|r| files::parse_listing(&r.body)) {
+            Some(l) => Got::Fonts(l.items.into_iter().map(|i| i.name).collect()),
+            None => Got::Failed,
+        }
+    }));
+}
+
+const FONTS: &str = "/data/nuvio-rs/fonts";
+const FONT_MAX: usize = 32 * 1024 * 1024;
+
+/// Loads the chosen subtitle font. A file that crashes the app is only tried once.
+fn load_font(fd: c_int, state: &mut AppState) {
+    state.font_load = false;
+    let mark = format!("{}/.trying", FONTS);
+    let mut problem = "";
+    if state.sub_font.is_empty() {
+        font::set_own(Vec::new());
+    } else if fs::read_file(&mark, 4).map_or(false, |b| !b.is_empty()) {
+        problem = "That font does not work, so subtitles use Nuvio's own again.";
+    } else {
+        let file = fs::read_file(&format!("{}/{}", FONTS, state.sub_font), FONT_MAX + 1).unwrap_or_default();
+        let size = file.len();
+        fs::write_file(&mark, b"1");
+        if size == 0 || size > FONT_MAX || !font::set_own(file) {
+            problem = "That font cannot be used, so subtitles use Nuvio's own.";
+        }
+        log_bytes(fd, format!("[nuvio-rs] subtitle font: {} bytes, {}", size, if problem.is_empty() { "ok" } else { "refused" }).as_bytes());
+    }
+    fs::write_file(&mark, b"");
+    if !problem.is_empty() {
+        font::set_own(Vec::new());
+        state.sub_font.clear();
+        state.settings_dirty = true;
+        state.toast = String::from(problem);
+    }
+}
+
 fn request_search(state: &AppState, feeds: &mut Feeds, query: &str) {
     feeds.search += 1;
     bg::cancel(Slot::Search);
@@ -1115,6 +1157,7 @@ fn pump_background(fd: c_int, state: &mut AppState, feeds: &mut Feeds, store: &m
                 feeds.debrid_checking = false;
                 feeds.debrid_step = Some(step);
             }
+            (Slot::Fonts, Got::Fonts(list)) => state.fonts = list,
             (Slot::Files, Got::Files(list)) if done.gen == feeds.files => {
                 state.files.result(list);
                 log_bytes(fd, format!("[nuvio-rs] files: {} items {}", state.files.items.len(), state.files.error).as_bytes());
@@ -3528,6 +3571,13 @@ fn run_interactive_ui(
             }
             if state.files.dirty {
                 request_files(state, feeds);
+                dirty = true;
+            }
+            if state.fonts_dirty {
+                request_fonts(state);
+            }
+            if state.font_load {
+                load_font(fd, state);
                 dirty = true;
             }
             unsafe { nuvio_gfx_menu_sharp(state.menu_sharp as c_int) };

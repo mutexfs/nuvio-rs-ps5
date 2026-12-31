@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::app::{NavKey, AUDIO_DELAY_STEP_MS, AUDIO_OUTPUTS, SUBTITLE_COLORS, SUBTITLE_COLOR_LABELS};
-use crate::subtitles::{SubtitleSize, SubtitleStyle};
+use crate::subtitles::{box_label, box_step, SubtitleSize, SubtitleStyle};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
@@ -79,7 +79,8 @@ pub enum Act {
 pub struct Look {
     pub size: SubtitleSize,
     pub color: usize,
-    pub background: bool,
+    /// Percent.
+    pub background: usize,
     pub shadow: bool,
 }
 
@@ -87,9 +88,7 @@ impl Look {
     pub fn style(self) -> SubtitleStyle {
         let mut s = SubtitleStyle::netflix_default().with_preset(self.size);
         s.color_rgba = SUBTITLE_COLORS[self.color % SUBTITLE_COLORS.len()];
-        if self.background != (s.bg_box_opacity > 0) {
-            s.toggle_bg_box();
-        }
+        s.set_box(self.background);
         s.shadow_offset_px = if self.shadow { 2 } else { 0 };
         s
     }
@@ -247,7 +246,7 @@ impl Panel {
                 let name = SUBTITLE_COLOR_LABELS[self.look.color % SUBTITLE_COLOR_LABELS.len()];
                 format!("{}{}", &name[..1], name[1..].to_ascii_lowercase())
             }
-            Control::Background => on(self.look.background),
+            Control::Background => box_label(self.look.background),
             Control::Shadow => on(self.look.shadow),
         }
     }
@@ -271,7 +270,7 @@ impl Panel {
             Control::SubtitleDelay => self.sub_ms = (self.sub_ms + dir * if fast { 500 } else { 100 }).clamp(-60_000, 60_000),
             Control::Size => self.look.size = self.look.size.step(dir > 0),
             Control::Color => self.look.color = around(self.look.color, SUBTITLE_COLORS.len()),
-            Control::Background => self.look.background = !self.look.background,
+            Control::Background => self.look.background = box_step(self.look.background, dir > 0),
             Control::Shadow => self.look.shadow = !self.look.shadow,
         }
     }

@@ -5723,6 +5723,9 @@ fn draw_preview(fb: &mut [u32], p: &Preview, knob: usize, left: usize, right: us
 
 fn ov_rect(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: u32) {
     let (x, y, w, h) = zr(x, y, w, h);
+    if gpu_ui::on() {
+        return gpu_ui::fill(x, y, w, h, 0, color, (color >> 24) as f32 / 255.0);
+    }
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 {
         return;
     }
@@ -5741,6 +5744,9 @@ fn ov_rect(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, color: u32) {
 fn ov_rounded(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, r_in: usize, color: u32) {
     let (x, y, w, h) = zr(x, y, w, h);
     let r_in = zp(r_in);
+    if gpu_ui::on() {
+        return gpu_ui::fill(x, y, w, h, r_in, color, (color >> 24) as f32 / 255.0);
+    }
     if fb.len() < WIDTH * HEIGHT || w == 0 || h == 0 {
         return;
     }
@@ -5796,6 +5802,7 @@ pub fn render_subtitle(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, b
 }
 
 fn subtitle_lines(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, cx: usize, bottom_margin: usize) {
+    crate::font::use_own(true);
     let px = if style.font_size_1080p > 0 {
         style.font_size_1080p as f32
     } else {
@@ -5819,6 +5826,7 @@ fn subtitle_lines(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, cx: us
         draw_text_shadow_weight(fb, tx, ty, line, px, style.color_rgba, WEIGHT_SEMIBOLD, style.shadow_offset_px as usize);
         ty += lh;
     }
+    crate::font::use_own(false);
 }
 
 /// subtitleBottomPlacement() at the standard offset of 5: 1.25% padding, then 8% of the rest.

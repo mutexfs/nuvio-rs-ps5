@@ -1817,6 +1817,7 @@ static void send_json(int cfd, int code, const char *status, const char *json) {
  * GET /files/list             the drives
  * GET /files/list?path=/mnt/usb0/Films
  * GET /files/list?subs=1&path=...   subtitle files too
+ * GET /fonts                  fonts for the subtitles, new ones taken from a USB drive
  * GET /files/get?path=...     the file itself, with Range
  * Only for apps on this PS5, only below the drive folders, only reading. */
 #define SB_FILES_MAX 4000
@@ -1929,6 +1930,73 @@ static void files_list(int cfd, const char *path, int subs) {
         closedir(d);
     }
     text_add(&t, more ? "],\"more\":true}" : "],\"more\":false}", more ? 14 : 15);
+    if (t.bad) send_json(cfd, 500, "Error", "{\"error\":\"out of memory\"}");
+    else send_json(cfd, 200, "OK", t.s);
+    free(t.s);
+}
+
+#ifndef SB_FONTS
+#define SB_FONTS "/data/nuvio-rs/fonts"
+#endif
+#define SB_FONT_MAX   (32LL * 1024 * 1024)
+#define SB_FONT_COUNT 40
+
+static int is_font_name(const char *n) {
+    const char *dot = strrchr(n, '.');
+    return n[0] != '.' && strlen(n) < 120 && utf8_ok(n) && dot && (strcasecmp(dot, ".ttf") == 0 || strcasecmp(dot, ".otf") == 0);
+}
+
+/* Copies one font from a drive, unless it is there already. */
+static void font_copy(const char *from, const char *to, long long size) {
+    struct stat st;
+    if (stat(to, &st) == 0 && (long long)st.st_size == size) return;
+    int in = open(from, O_RDONLY), out = in >= 0 ? open(SB_FONTS "/.part", O_WRONLY | O_CREAT | O_TRUNC, 0666) : -1;
+    char *buf = (char *)malloc(65536);
+    long long left = size;
+    while (in >= 0 && out >= 0 && buf && left > 0) {
+        ssize_t r = read(in, buf, left < 65536 ? (size_t)left : 65536);
+        if (r <= 0 || write(out, buf, (size_t)r) != r) break;
+        left -= r;
+    }
+    free(buf);
+    if (in >= 0) close(in);
+    if (out >= 0) close(out);
+    if (left != 0 || rename(SB_FONTS "/.part", to) != 0) (void)unlink(SB_FONTS "/.part");
+}
+
+/* GET /fonts: the fonts for subtitles. New ones come from the folder "fonts" of a USB drive. */
+static void handle_fonts(int cfd) {
+    Text t = {0};
+    struct dirent *e;
+    struct stat st;
+    char dir[64], from[512], to[512];
+    if (!peer_is_loopback(cfd)) { send_json(cfd, 403, "Forbidden", "{\"error\":\"loopback only\"}"); return; }
+    mkdir("/data/nuvio-rs", 0777);
+    mkdir(SB_FONTS, 0777);
+    for (int i = 0, n = 0; i < 16; i++) {
+        snprintf(dir, sizeof(dir), "%s/%s%d/fonts", SB_DRIVES, i < 8 ? "usb" : "ext", i % 8);
+        DIR *d = opendir(dir);
+        while (d && n < SB_FONT_COUNT && (e = readdir(d)) != NULL) {
+            if (!is_font_name(e->d_name)) continue;
+            snprintf(from, sizeof(from), "%s/%s", dir, e->d_name);
+            snprintf(to, sizeof(to), "%s/%s", SB_FONTS, e->d_name);
+            if (stat(from, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > SB_FONT_MAX) continue;
+            font_copy(from, to, (long long)st.st_size);
+            n++;
+        }
+        if (d) closedir(d);
+    }
+    text_add(&t, "{\"items\":[", 10);
+    DIR *d = opendir(SB_FONTS);
+    for (int n = 0; d && n < SB_FONT_COUNT && !t.bad && (e = readdir(d)) != NULL;) {
+        if (!is_font_name(e->d_name)) continue;
+        snprintf(to, sizeof(to), "%s/%s", SB_FONTS, e->d_name);
+        if (stat(to, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        text_item(&t, e->d_name, 0, (long long)st.st_size);
+        n++;
+    }
+    if (d) closedir(d);
+    text_add(&t, "]}", 2);
     if (t.bad) send_json(cfd, 500, "Error", "{\"error\":\"out of memory\"}");
     else send_json(cfd, 200, "OK", t.s);
     free(t.s);
@@ -2126,6 +2194,12 @@ static void *handle_client(void *arg) {
 
     if (strcmp(target, "/relaunch") == 0) {
         handle_relaunch(cfd, method);
+        return NULL;
+    }
+
+    if (strcmp(target, "/fonts") == 0 && strcmp(method, "GET") == 0) {
+        handle_fonts(cfd);
+        close(cfd);
         return NULL;
     }
 

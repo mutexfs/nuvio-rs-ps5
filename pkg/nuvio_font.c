@@ -167,6 +167,11 @@ static int g_arabic_ready;
 static stbtt_fontinfo g_notes;
 static int g_notes_ready;
 
+/* The user's own font for subtitles. Letters it does not have come from the others. */
+static stbtt_fontinfo g_own;
+static int g_own_ready, g_own_on;
+static int g_own_number = 7; /* 7 to 15, another one for every font */
+
 static void nuvio_arabic_init(void) {
     const unsigned char *data[2] = { g_nuvio_arabic_regular_ttf, g_nuvio_arabic_semibold_ttf };
     int ok = 1;
@@ -179,6 +184,10 @@ static void nuvio_arabic_init(void) {
 /* The font that has this letter. Glyph 0 (a box) when none has. */
 static stbtt_fontinfo *nuvio_font_for(int cp, int weight, int *glyph) {
     stbtt_fontinfo *font = &g_fonts[nuvio_font_index(weight)];
+    if (g_own_on && g_own_ready) {
+        *glyph = stbtt_FindGlyphIndex(&g_own, cp);
+        if (*glyph) return &g_own;
+    }
     *glyph = stbtt_FindGlyphIndex(font, cp);
     if (*glyph == 0 && cp >= 0x2669 && cp <= 0x266F && g_notes_ready) {
         *glyph = stbtt_FindGlyphIndex(&g_notes, cp);
@@ -199,6 +208,52 @@ static int nuvio_is_rtl(int cp) {
     if ((cp >= 0x660 && cp <= 0x669) || (cp >= 0x6F0 && cp <= 0x6F9) || (cp >= 0x66A && cp <= 0x66C)) return 0;
     return (cp >= 0x590 && cp <= 0x8FF) || (cp >= 0xFB1D && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFC);
 }
+
+/* stb_truetype believes whatever a font file says, so the outside is checked here:
+ * all tables have to lie inside the file, and the needed ones have to be there. */
+static int nuvio_font_sound(const unsigned char *d, size_t len) {
+    if (len < 12) return 0;
+    if (memcmp(d, "\0\1\0\0", 4) && memcmp(d, "true", 4) && memcmp(d, "OTTO", 4)) return 0;
+    size_t n = (size_t)d[4] << 8 | d[5];
+    if (n == 0 || 12 + n * 16 > len) return 0;
+    int found = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned char *t = d + 12 + i * 16;
+        size_t off = (size_t)t[8] << 24 | t[9] << 16 | t[10] << 8 | t[11];
+        size_t size = (size_t)t[12] << 24 | t[13] << 16 | t[14] << 8 | t[15];
+        if (off > len || size > len - off) return 0;
+        static const char *const need[] = {"cmap", "head", "hhea", "hmtx", "maxp"};
+        for (int k = 0; k < 5; ++k)
+            if (!memcmp(t, need[k], 4)) found |= 1 << k;
+        if (!memcmp(t, "glyf", 4) || !memcmp(t, "CFF ", 4)) found |= 32;
+    }
+    return found == 63;
+}
+
+/* The data has to stay where it is. NULL: back to the built-in fonts. 1 when it can be used. */
+int nuvio_font_set_own(const unsigned char *data, size_t len) {
+    nuvio_font_init();
+    g_own_ready = 0;
+    if (!data || !g_font_ready || !nuvio_font_sound(data, len)) return 0;
+    if (!stbtt_InitFont(&g_own, data, 0)) return 0;
+    /* Every letter that subtitles may need, once: if one of them is broken it shows now. */
+    static const int range[][2] = {{0x21, 0x24F}, {0x370, 0x6FF}, {0xFB50, 0xFEFC}};
+    int letters = 0;
+    float scale = stbtt_ScaleForMappingEmToPixels(&g_own, 48.0f);
+    for (int r = 0; r < 3; ++r)
+        for (int cp = range[r][0]; cp <= range[r][1]; ++cp) {
+            int g = stbtt_FindGlyphIndex(&g_own, cp), w, h, x, y;
+            if (!g) continue;
+            unsigned char *bmp = stbtt_GetGlyphBitmap(&g_own, scale, scale, g, &w, &h, &x, &y);
+            if (bmp) { letters++; stbtt_FreeBitmap(bmp, NULL); }
+        }
+    if (letters < 20) return 0;
+    g_own_number = g_own_number >= 15 ? 7 : g_own_number + 1;
+    g_own_ready = 1;
+    return 1;
+}
+
+void nuvio_font_use_own(int on) { g_own_on = on; }
 
 int nuvio_font_has(int cp, int weight) {
     int glyph = 0;
@@ -448,16 +503,17 @@ static nuvio_glyph_sink g_glyph_sink;
 
 void nuvio_font_set_sink(nuvio_glyph_sink sink) { g_glyph_sink = sink; }
 
-/* The fonts by number: 0-3 Inter, 4-5 Arabic, 6 music signs. */
+/* The fonts by number: 0-3 Inter, 4-5 Arabic, 6 music signs, from 7 the user's own. */
 static int nuvio_font_number(const stbtt_fontinfo *font) {
     if (font == &g_notes) return 6;
+    if (font == &g_own) return g_own_number;
     return font == &g_arabic[0] ? 4 : font == &g_arabic[1] ? 5 : (int)(font - g_fonts);
 }
 
 /* Coverage of one glyph at any size, moved right by shift (0 to 1 pixel); free with nuvio_font_glyph_free. */
 unsigned char *nuvio_font_glyph(int font, int glyph, float px, float shift, int *w, int *h, int *xoff, int *yoff) {
-    if (font < 0 || font > 6 || !g_font_ready) return NULL;
-    const stbtt_fontinfo *f = font == 6 ? &g_notes : font > 3 ? &g_arabic[font - 4] : &g_fonts[font];
+    if (font < 0 || font > 15 || !g_font_ready || (font > 6 && !g_own_ready)) return NULL;
+    const stbtt_fontinfo *f = font > 6 ? &g_own : font == 6 ? &g_notes : font > 3 ? &g_arabic[font - 4] : &g_fonts[font];
     float scale = stbtt_ScaleForMappingEmToPixels(f, px);
     return stbtt_GetGlyphBitmapSubpixel(f, scale, scale, shift, 0.0f, glyph, w, h, xoff, yoff);
 }

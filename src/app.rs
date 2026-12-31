@@ -289,6 +289,7 @@ pub enum SettingId {
     MenuSharp,
     UpdateNotice,
     SubSize,
+    SubFont,
     SubColor,
     SubBox,
     SubShadow,
@@ -791,6 +792,12 @@ pub struct AppState {
     pub settings_focus: usize,
     pub sub_preset: SubtitleSize,
     pub sub_style: SubtitleStyle,
+    /// File name of the font for subtitles, empty for the built-in one, and which ones there are.
+    pub sub_font: String,
+    pub fonts: Vec<String>,
+    /// Look for font files; load the chosen one.
+    pub fonts_dirty: bool,
+    pub font_load: bool,
     pub sub_color_idx: usize,
     pub settings_autoplay: bool,
     pub settings_skip: bool,
@@ -987,6 +994,10 @@ impl AppState {
             settings_focus: 0,
             sub_preset: SubtitleSize::NORMAL,
             sub_style: SubtitleStyle::netflix_default(),
+            sub_font: String::new(),
+            fonts: Vec::new(),
+            fonts_dirty: false,
+            font_load: false,
             sub_color_idx: 0,
             settings_autoplay: false,
             settings_skip: true,
@@ -2214,6 +2225,7 @@ impl AppState {
             }
             Screen::Settings => {
                 self.settings_focus = 0;
+                self.fonts_dirty = true;
             }
             _ => {}
         }
@@ -3454,8 +3466,9 @@ impl AppState {
                 row(Id::MenuSize, Choice, "Menu size", "Text, posters and buttons in the menus", String::from(MENU_SIZES[self.menu_size % MENU_SIZES.len()].0)),
                 row(Id::PlayerSize, Choice, "Player size", "Title, times and buttons during a video", String::from(PLAYER_SIZES[self.player_size % PLAYER_SIZES.len()].0)),
                 row(Id::SubSize, Slider, "Subtitle size", "100% is the normal size of Nuvio on Android TV", self.sub_preset.label()),
+                row(Id::SubFont, Choice, "Subtitle font", "Your own: put .ttf or .otf files in a folder named fonts on a USB drive", if self.sub_font.is_empty() { String::from("Nuvio") } else { String::from(self.sub_font.rsplit_once('.').map_or(self.sub_font.as_str(), |f| f.0)) }),
                 row(Id::SubColor, Choice, "Subtitle text color", "Netflix default is white", String::from(SUBTITLE_COLOR_LABELS[self.sub_color_idx % SUBTITLE_COLOR_LABELS.len()])),
-                row(Id::SubBox, Toggle(self.sub_style.bg_box_opacity > 0), "Subtitle background box", "Netflix default is a fully transparent box", none()),
+                row(Id::SubBox, Slider, "Subtitle background", "A dark box behind the text. 100% lets nothing shine through", crate::subtitles::box_label(self.sub_style.box_percent())),
                 row(Id::SubShadow, Toggle(self.sub_style.shadow_offset_px > 0), "Subtitle drop shadow", "Soft dark shadow behind subtitle text", none()),
                 row(Id::MenuSharp, Toggle(self.menu_sharp), "Sharper menus", "Clearer text and edges on a 4K TV", none()),
                 row(Id::MenuSounds, Choice, "Menu sounds", "Short sounds when you move, select or go back. Never during a video", String::from(MENU_SOUNDS[self.menu_sounds % MENU_SOUNDS.len()].0)),
@@ -3531,7 +3544,7 @@ impl AppState {
         crate::panel::Look {
             size: self.sub_preset,
             color: self.sub_color_idx,
-            background: self.sub_style.bg_box_opacity > 0,
+            background: self.sub_style.box_percent(),
             shadow: self.sub_style.shadow_offset_px > 0,
         }
     }
@@ -3558,6 +3571,7 @@ impl AppState {
                 self.sub_preset = self.sub_preset.step(up);
                 self.sub_style = self.sub_style.with_preset(self.sub_preset);
             }
+            SettingId::SubBox => self.sub_style.set_box(crate::subtitles::box_step(self.sub_style.box_percent(), up)),
             SettingId::AudioDelay => self.audio_delay = step(self.audio_delay, 16),
             SettingId::BufferSize => self.buffer_idx = step(self.buffer_idx, BUFFER_SIZES_MB.len()),
             SettingId::StartBuffer => self.start_buffer_idx = step(self.start_buffer_idx, START_BUFFER_SEC.len()),
@@ -3611,7 +3625,17 @@ impl AppState {
                 self.sub_color_idx = (self.sub_color_idx + 1) % SUBTITLE_COLORS.len();
                 self.sub_style.color_rgba = SUBTITLE_COLORS[self.sub_color_idx];
             }
-            SettingId::SubBox => self.sub_style.toggle_bg_box(),
+            SettingId::SubFont => {
+                if self.fonts.is_empty() && self.sub_font.is_empty() {
+                    self.fonts_dirty = true;
+                    self.toast = String::from("No fonts found. Put them in a folder named fonts on a USB drive.");
+                    return AppAction::None;
+                }
+                // The built-in one, then every file, then around again.
+                let next = self.fonts.iter().position(|f| *f == self.sub_font).map_or(0, |i| i + 1);
+                self.sub_font = if self.sub_font.is_empty() || next > 0 { self.fonts.get(next).cloned().unwrap_or_default() } else { String::new() };
+                self.font_load = true;
+            }
             SettingId::SubShadow => {
                 self.sub_style.shadow_offset_px = if self.sub_style.shadow_offset_px == 0 { 2 } else { 0 };
             }
@@ -3672,7 +3696,7 @@ impl AppState {
                 self.focus_screen(Screen::Addons);
                 return AppAction::None;
             }
-            SettingId::SubSize | SettingId::AudioDelay | SettingId::Connections | SettingId::BufferSize | SettingId::StartBuffer | SettingId::Info => {
+            SettingId::SubSize | SettingId::SubBox | SettingId::AudioDelay | SettingId::Connections | SettingId::BufferSize | SettingId::StartBuffer | SettingId::Info => {
                 return AppAction::None;
             }
         }
@@ -3697,6 +3721,8 @@ impl AppState {
             ("sub_size", json::s(&self.sub_preset.label())),
             ("sub_color", n(self.sub_color_idx)),
             ("sub_box", json::boolean(self.sub_style.bg_box_opacity > 0)),
+            ("sub_box_percent", n(self.sub_style.box_percent())),
+            ("sub_font", json::s(&self.sub_font)),
             ("sub_shadow", json::boolean(self.sub_style.shadow_offset_px > 0)),
             ("sort", json::s(self.sort_order.label())),
             ("autoplay_next", json::boolean(self.settings_autoplay)),
@@ -3775,9 +3801,10 @@ impl AppState {
             self.sub_color_idx = i;
             self.sub_style.color_rgba = SUBTITLE_COLORS[i];
         }
-        if flag("sub_box", false) != (self.sub_style.bg_box_opacity > 0) {
-            self.sub_style.toggle_bg_box();
-        }
+        // Up to 0.14.9 it was only on or off.
+        self.sub_style.set_box(num("sub_box_percent").map_or(if flag("sub_box", false) { 60 } else { 0 }, |p| p.min(100) / 10 * 10));
+        self.sub_font = text("sub_font").filter(|f| !f.contains('/') && !f.starts_with('.')).map(String::from).unwrap_or_default();
+        self.font_load = !self.sub_font.is_empty();
         self.sub_style.shadow_offset_px = if flag("sub_shadow", true) { 2 } else { 0 };
         self.settings_autoplay = flag("autoplay_next", self.settings_autoplay);
         self.settings_skip = flag("skip_intro", true);
