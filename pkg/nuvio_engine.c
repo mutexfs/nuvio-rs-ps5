@@ -1616,7 +1616,7 @@ static void *audio_thread_fn(void *arg) {
     AVRational us_tb = {1, 1000000};
     int64_t played_samples = 0;
     int64_t base_audio_pts_us = -1;
-    int my_serial = 1;
+    int my_serial = 1, early = TRUEHD_WAIT;
     const int out_gen = g_out_gen;
 
     while (!g_session_abort && out_gen == g_out_gen) {
@@ -1626,6 +1626,7 @@ static void *audio_thread_fn(void *arg) {
             pcm_frames = 0;
             played_samples = 0;
             base_audio_pts_us = -1;
+            early = TRUEHD_WAIT;
             my_serial = cur_ser;
         }
 
@@ -1654,6 +1655,7 @@ static void *audio_thread_fn(void *arg) {
                 pcm_frames = 0;
                 played_samples = 0;
                 base_audio_pts_us = -1;
+                early = TRUEHD_WAIT;
                 my_serial = cur_ser;
                 elog("[engine] audio track switched");
                 /* The new track may go to the receiver as it is. */
@@ -1710,6 +1712,7 @@ static void *audio_thread_fn(void *arg) {
             pcm_frames = 0;
             played_samples = 0;
             base_audio_pts_us = -1;
+            early = TRUEHD_WAIT;
             my_serial = g_seek_serial;
             continue;
         }
@@ -1732,6 +1735,7 @@ static void *audio_thread_fn(void *arg) {
             continue;
         }
 
+        if (truehd_too_early(pkt, &early)) { av_packet_unref(pkt); continue; }
         if (avcodec_send_packet(g_actx, pkt) == 0) {
             while (!g_session_abort && my_serial == g_seek_serial && avcodec_receive_frame(g_actx, frm) == 0) {
                 int64_t pts_us = (frm->best_effort_timestamp != AV_NOPTS_VALUE)

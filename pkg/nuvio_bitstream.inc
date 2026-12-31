@@ -186,6 +186,20 @@ static void bs_clock(int64_t sent_us) {
     g_last_pos_us = g_audio_clock_us;
 }
 
+/* After a jump TrueHD can only be decoded from a packet with a sync word on, about ten a second.
+ * Anything before that is noise or errors. `left`: how many packets may still be passed over. */
+#define TRUEHD_WAIT 1000
+static int truehd_too_early(const AVPacket *pkt, int *left) {
+    if (*left <= 0) return 0;
+    if (g_actx && g_actx->codec_id == AV_CODEC_ID_TRUEHD &&
+        !(pkt->size >= 8 && pkt->data[4] == 0xF8 && pkt->data[5] == 0x72 && pkt->data[6] == 0x6F && pkt->data[7] == 0xBA)) {
+        --*left;
+        return 1;
+    }
+    *left = 0;
+    return 0;
+}
+
 /* Plays until the session ends, the track changes or the format fails. */
 static void bs_play(void) {
     const BsRoute r = g_bs_route;
@@ -204,7 +218,7 @@ static void bs_play(void) {
     }
     const int64_t bytes_per_s = (int64_t)r.rate * r.frame;
     int64_t base_us = -1, played = 0;   /* file time of the first burst, bytes sent since */
-    int my_serial = 0, was_paused = 0, bad = 0, sent_any = 0;
+    int my_serial = 0, was_paused = 0, bad = 0, sent_any = 0, early = TRUEHD_WAIT;
     int64_t total = 0, wall_from = 0, wall_to = 0;
     const int out_gen = g_out_gen;
 
@@ -215,6 +229,8 @@ static void bs_play(void) {
             if (bsp_reset(&pk) != 0) { bs_fail(&r); break; }
             base_us = -1;
             played = 0;
+            bad = 0;
+            early = TRUEHD_WAIT;
             my_serial = cur;
         }
         if (bs_adopt_track()) break;
@@ -291,6 +307,7 @@ static void bs_play(void) {
             if (pts < g_a_discard_until_us - 40000) { av_packet_unref(pkt); continue; }
             g_a_discard_until_us = -1;
         }
+        if (truehd_too_early(pkt, &early)) { av_packet_unref(pkt); continue; }
         size_t before = pk.len;
         int rc = 0;
         if (r.encode || r.pcm) {
@@ -304,8 +321,8 @@ static void bs_play(void) {
         }
         av_packet_unref(pkt);
         if (rc != 0) {
-            /* TrueHD can only start at certain packets, so a few misses are normal. */
-            if (++bad > (r.mode == BS_TRUEHD.mode ? 1000 : 40)) { elog("[engine] bitstream: format not usable"); bs_fail(&r); break; }
+            /* A packet of TrueHD is less than a millisecond. */
+            if (++bad > (ast->codecpar->codec_id == AV_CODEC_ID_TRUEHD ? 1000 : 40)) { elog("[engine] bitstream: format not usable"); bs_fail(&r); break; }
             continue;
         }
         bad = 0;
