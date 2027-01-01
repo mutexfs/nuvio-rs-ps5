@@ -950,15 +950,26 @@ fn test_first_launch_and_progress() {
             assert!(c.screen == app::Screen::Home && !c.from_card && !c.auto_source);
             assert!(c.focused_watching().is_some());
         }
+        // Ask for a source on the card even when Play on the title page reuses it.
+        c.settings_cw_start_last = false;
+        c.settings_start_last = true;
+        assert_eq!(c.handle_key(NavKey::Select), AppAction::LoadStreamsForDetail);
+        assert!(c.screen == Screen::Streams && !c.auto_source && c.resume_ms() == 600_000);
+        assert_eq!(c.handle_key(NavKey::Back), AppAction::None);
+        assert!(c.screen == Screen::Home && c.focused_watching().is_some());
         // A show goes back to its page.
         let show = c.metas.iter().position(|m| m.media_type == models::MediaType::Series).unwrap();
         c.select_detail(show);
+        c.choices.set(choices::Choice { id: c.metas[show].id.clone(), ..Default::default() });
         c.record_progress(600_000, 6_000_000, false);
         c.go_home();
         (c.home_row, c.home_col) = (0, 0);
         assert_eq!(c.handle_key(NavKey::Select), AppAction::LoadStreamsForDetail);
+        assert!(!c.auto_source && c.resume_ms() == 600_000);
         assert_eq!(c.handle_key(NavKey::Back), AppAction::LoadDetailMeta);
         assert!(c.screen == app::Screen::Detail);
+        assert_eq!(c.handle_key(NavKey::Select), AppAction::LoadStreamsForDetail);
+        assert!(c.auto_source);
         c.select_detail(movie);
         assert!(!c.from_card);
         // Not out yet: only the page.
@@ -971,11 +982,13 @@ fn test_first_launch_and_progress() {
         assert_eq!(c.handle_key(NavKey::Select), AppAction::LoadDetailMeta);
         assert!(!c.from_card);
     }
+    st.settings_cw_start_last = false;
+    st.choices.set(choices::Choice { id: id.clone(), ..Default::default() });
     st.toggle_cw_menu();
     assert_eq!(st.cw_options(), vec![Details, StartOver, MarkWatched, Remove]);
     st.handle_key(NavKey::Down);
     assert_eq!(st.handle_key(NavKey::Select), AppAction::LoadStreamsForDetail);
-    assert!(st.start_over && st.resume_ms() == 0 && st.cw_menu.is_none());
+    assert!(st.start_over && st.resume_ms() == 0 && !st.auto_source && st.cw_menu.is_none());
     st.handle_key(NavKey::Back);
     assert_eq!(st.resume_ms(), 600_000);
     st.go_home();
@@ -2013,9 +2026,13 @@ fn run_tests() {
     st.settings_focus += 1;
     for _ in 0..30 { st.handle_key(NavKey::Right); }
     assert_eq!((st.audio_output, st.audio_delay), (3, 15));
+    assert!(st.settings_cw_start_last && st.open_setting(app::SettingId::CwStartLast));
+    st.handle_key(NavKey::Select);
+    assert!(!st.settings_cw_start_last);
     let saved = st.settings_to_json();
     let mut back = AppState::new();
     back.apply_settings_json(saved.as_bytes());
+    assert!(!back.settings_cw_start_last);
     assert_eq!(back.settings_to_json(), saved);
     assert_eq!(back.theme, st.theme);
     let defaults = AppState::new().settings_to_json();
@@ -2031,6 +2048,7 @@ fn run_tests() {
     // Sizes and the source filter, and the switch that was there before it.
     let mut old = AppState::new();
     old.apply_settings_json(br#"{"hdr_only":true,"menu_size":9}"#);
+    assert!(old.settings_cw_start_last);
     assert_eq!((old.source_range, old.menu_zoom(), old.player_zoom()), (1, 100, 100));
     let cols = old.discover_columns();
     (old.source_range, old.menu_size, old.player_size) = (2, 2, 1);
@@ -3159,11 +3177,12 @@ fn test_settings_tabs() {
         titles.sort_unstable();
         titles
     };
-    // Every row of 0.15.0 before the new tabs, each exactly once.
+    // Every settings row, each exactly once.
     let mut before = vec![
         "Nuvio account", "Sync now", "Switch profile", "Sync changes to your account", "Synced add-ons",
         "App Theme", "AMOLED black", "Menu size", "Player size", "Subtitle size", "Subtitle font", "Subtitle text color", "Subtitle background", "Subtitle drop shadow", "Auto sync subtitles", "Auto sync tolerance", "Subtitle thickness", "Subtitle text opacity", "Subtitle position", "Subtitle outline", "Subtitle shadow size", "Subtitle brightness in HDR", "Reset subtitle style", "Sharper menus", "Menu sounds", "4K menus (experimental)",
         "Home layout", "Poster card size",
+        "Reuse last source in Continue Watching",
         "Default stream sort", "Prefer Dolby Vision", "Picture output", "Restart Nuvio", "TV brightness", "Sources to show", "Add-on's own source text", "Autoplay next episode", "Skip Intro", "Try the next source", "Start the last source", "Scrubbing previews", "Playback stats", "Preferred audio language", "Sound output", "Receiver delay", "Preferred subtitle language",
         "Parallel connections", "Playback buffer", "Buffer before playing", "Reset to default", "Streaming service", "Usenet connections",
         "TorBox", "Resolve playable links", "Usenet streaming", "USB drive", "Add-ons",
@@ -3183,7 +3202,7 @@ fn test_settings_tabs() {
     st.settings_category = Cat::Playback;
     let headers = |st: &AppState| st.settings_rows().iter().filter_map(|r| if let SettingKind::Header(open) = r.kind { Some(open) } else { None }).collect::<Vec<_>>();
     assert_eq!(headers(&st), [true, false, false, false, false, false, false, false]);
-    assert_eq!(st.settings_rows().len(), 8 + 5);
+    assert_eq!(st.settings_rows().len(), 8 + 6);
     st.handle_key(NavKey::Select);
     assert_eq!((st.settings_rows().len(), st.settings_focus), (8, 0));
     assert!(st.settings_rows().iter().all(|r| !r.value.is_empty()) && !st.settings_dirty);

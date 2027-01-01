@@ -296,6 +296,7 @@ pub enum SettingId {
     SkipIntro,
     NextSource,
     StartLast,
+    CwStartLast,
     Previews,
     Update,
     StatsLine,
@@ -893,8 +894,10 @@ pub struct AppState {
     pub sync_tolerance: usize,
     /// A source that does not start: go on with the next one.
     pub settings_next_source: bool,
-    /// Play goes on with the source used last instead of waiting for a choice.
+    /// Play on a title page uses the last source instead of waiting for a choice.
     pub settings_start_last: bool,
+    /// Continue Watching cards can reuse a source independently of the title page.
+    pub settings_cw_start_last: bool,
     /// That source is being waited for; any button on the list ends it.
     pub auto_source: bool,
     /// Opened from a Continue Watching card: straight to the sources, without the page.
@@ -1111,6 +1114,7 @@ impl AppState {
             sync_tolerance: crate::autosync::TOLERANCE_NORMAL,
             settings_next_source: true,
             settings_start_last: false,
+            settings_cw_start_last: true,
             auto_source: false,
             from_card: false,
             settings_prefer_dv: false,
@@ -1318,14 +1322,13 @@ impl AppState {
         AppAction::LoadStreamsForDetail
     }
 
-    /// From a Continue Watching card (createContinueWatchingRoute). The source used last
-    /// starts behind the loading picture; without one the list opens.
+    /// From a Continue Watching card, show the list unless we can reuse the last source.
     fn go_on(&mut self, idx: usize, start_over: bool) -> AppAction {
         self.select_detail(idx);
         self.from_card = true;
         self.start_over = start_over;
         let action = self.start_streams();
-        self.auto_source = self.has_last_source();
+        self.auto_source = self.settings_cw_start_last && self.has_last_source();
         action
     }
 
@@ -3702,7 +3705,8 @@ impl AppState {
                     row(Id::Sort, Choice, "Default stream sort", "Order of the source list", String::from(self.sort_order.label())),
                     row(Id::SourceRange, Choice, "Sources to show", "The list still shows everything when nothing fits", String::from(SOURCE_RANGES[self.source_range % SOURCE_RANGES.len()])),
                     row(Id::PreferDv, Toggle(self.settings_prefer_dv), "Prefer Dolby Vision", "List Dolby Vision sources first", none()),
-                    row(Id::StartLast, Toggle(self.settings_start_last), "Start the last source", "Play goes on with the source used last. Circle stops it", none()),
+                    row(Id::StartLast, Toggle(self.settings_start_last), "Start the last source", "Play on a title page uses the last source. Circle stops it", none()),
+                    row(Id::CwStartLast, Toggle(self.settings_cw_start_last), "Reuse last source in Continue Watching", "Turn off to choose a source each time", none()),
                     row(Id::NextSource, Toggle(self.settings_next_source), "Try the next source", "Tries up to four more when a source does not start", none()),
                 ],
             Section::UpNext => alloc::vec![
@@ -3939,6 +3943,7 @@ impl AppState {
             SettingId::SkipIntro => self.settings_skip = !self.settings_skip,
             SettingId::NextSource => self.settings_next_source = !self.settings_next_source,
             SettingId::StartLast => self.settings_start_last = !self.settings_start_last,
+            SettingId::CwStartLast => self.settings_cw_start_last = !self.settings_cw_start_last,
             SettingId::Share => self.set_share(!self.share),
             SettingId::PreferDv => self.settings_prefer_dv = !self.settings_prefer_dv,
             SettingId::Hdr => self.settings_hdr = !self.settings_hdr,
@@ -4050,6 +4055,7 @@ impl AppState {
             ("skip_intro", json::boolean(self.settings_skip)),
             ("next_source", json::boolean(self.settings_next_source)),
             ("start_last", json::boolean(self.settings_start_last)),
+            ("cw_start_last", json::boolean(self.settings_cw_start_last)),
             ("sync_changes", json::boolean(self.share)),
             ("prefer_dv", json::boolean(self.settings_prefer_dv)),
             ("hdr", json::boolean(self.settings_hdr)),
@@ -4150,6 +4156,7 @@ impl AppState {
         self.sync_tolerance = num("sync_tolerance").filter(|&i| i < crate::autosync::TOLERANCES.len()).unwrap_or(crate::autosync::TOLERANCE_NORMAL);
         self.settings_next_source = flag("next_source", true);
         self.settings_start_last = flag("start_last", false);
+        self.settings_cw_start_last = flag("cw_start_last", true);
         // Up to 0.14.6 this was "share" and off unless turned on. Who had it off is told once.
         self.share = flag("sync_changes", true);
         self.share_notice = v.get("sync_changes").is_none() && v.get("share").and_then(Value::as_bool) == Some(false);
